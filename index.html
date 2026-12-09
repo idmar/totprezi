@@ -108,8 +108,9 @@
   <!-- 作品信息卡（按下作品時顯示） -->
   <aside class="info-card hidden" id="infoCard">
     <button class="close-btn" id="closeInfo">✕</button>
-    <div class="info-image-wrap">
+    <div class="info-image-wrap" id="infoImageWrap" title="點擊全屏無裁剪鑑賞">
       <img id="infoImage" alt="" />
+      <button type="button" class="expand-badge" id="openLightboxBtn" aria-label="全屏鑑賞">⤢ 全屏鑑賞</button>
     </div>
     <div class="info-body">
       <h2 class="info-zh" id="infoZh"></h2>
@@ -128,6 +129,23 @@
     <p>滾輪縮放 · 點擊節點進入 · 鍵盤 ← → 切換</p>
   </div>
 
+</div>
+
+<!-- 全屏無裁剪 Lightbox 鑑賞 -->
+<div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="全屏作品鑑賞">
+  <button type="button" class="lightbox-close" id="lightboxClose" aria-label="關閉全屏">✕</button>
+  <button type="button" class="lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="上一幅">‹</button>
+  <button type="button" class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="下一幅">›</button>
+  <div class="lightbox-stage">
+    <img id="lightboxImage" alt="" />
+  </div>
+  <div class="lightbox-caption">
+    <div class="lightbox-title">
+      <span class="zh" id="lightboxZh"></span>
+      <span class="en" id="lightboxEn"></span>
+    </div>
+    <p class="lightbox-meta" id="lightboxMeta"></p>
+  </div>
 </div>
 
 <!-- 載入畫面 -->

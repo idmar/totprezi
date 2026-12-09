@@ -43,6 +43,13 @@
   let loaderForceTimer = null;
   let infoImageToken = 0;
   let loadRequestToken = 0;
+  let currentInfoArt = null;
+  let isLightboxOpen = false;
+  let idleAutoPlayTimer = null;
+  let idleAutoPlayArmed = false;
+  let particleResizeFn = null;
+
+  const IDLE_AUTOPLAY_MS = 30000;
 
   // 單一相機狀態來源（取代 WebKitCSSMatrix 反解析）
   const camera = { tx: 0, ty: 0, scale: 0.5 };
@@ -654,6 +661,7 @@
 
   // ── 信息卡（縮圖秒顯 + 高清圖按需懶載入） ────────────
   function showInfoCard(art) {
+    currentInfoArt = art;
     const card = document.getElementById('infoCard');
     card.classList.remove('hidden');
     document.body.classList.add('info-open');
@@ -684,6 +692,8 @@
     clearTimeout(infoTimer);
     infoTimer = null;
     infoImageToken++;
+    currentInfoArt = null;
+    closeLightbox();
     const card = document.getElementById('infoCard');
     card.classList.add('hidden');
     document.body.classList.remove('info-open');
@@ -692,6 +702,76 @@
   document.getElementById('closeInfo').addEventListener('click', () => {
     goBack();
   });
+
+  // ── 全屏無裁剪 Lightbox 鑑賞 ─────────────────────────
+  const lightboxEl = document.getElementById('lightbox');
+  const lightboxImg = document.getElementById('lightboxImage');
+  const lightboxZh = document.getElementById('lightboxZh');
+  const lightboxEn = document.getElementById('lightboxEn');
+  const lightboxMeta = document.getElementById('lightboxMeta');
+
+  function renderLightboxArt(art) {
+    if (!art || !lightboxEl) return;
+    currentInfoArt = art;
+    lightboxImg.src = art.image || art.thumb || '';
+    lightboxImg.alt = `${art.zh} — ${art.en}`;
+    lightboxZh.textContent = art.zh;
+    lightboxEn.textContent = art.en;
+    lightboxMeta.textContent = [art.year, art.medium, art.size].filter(Boolean).join(' · ');
+  }
+
+  function openLightbox(art = currentInfoArt) {
+    if (!art || !lightboxEl) return;
+    if (isTouring) stopTour();
+    renderLightboxArt(art);
+    isLightboxOpen = true;
+    lightboxEl.classList.remove('hidden');
+  }
+
+  function closeLightbox() {
+    if (!isLightboxOpen || !lightboxEl) return;
+    isLightboxOpen = false;
+    lightboxEl.classList.add('hidden');
+  }
+
+  function stepLightbox(delta) {
+    if (!isLightboxOpen || !ARTWORKS.length) return;
+    const idx = currentInfoArt ? ARTWORKS.findIndex(a => a.id === currentInfoArt.id) : 0;
+    const nextIdx = (idx + delta + ARTWORKS.length) % ARTWORKS.length;
+    const nextArt = ARTWORKS[nextIdx];
+    renderLightboxArt(nextArt);
+    // 同步更新背景舞台與信息卡
+    navigateTo('work-' + nextArt.id, nextArt);
+    showInfoCard(nextArt);
+  }
+
+  const infoImageWrap = document.getElementById('infoImageWrap');
+  if (infoImageWrap) {
+    infoImageWrap.addEventListener('click', () => openLightbox(currentInfoArt));
+  }
+  const openLightboxBtn = document.getElementById('openLightboxBtn');
+  if (openLightboxBtn) {
+    openLightboxBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openLightbox(currentInfoArt);
+    });
+  }
+  if (lightboxEl) {
+    document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
+    document.getElementById('lightboxPrev').addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(-1);
+    });
+    document.getElementById('lightboxNext').addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(1);
+    });
+    lightboxEl.addEventListener('click', (e) => {
+      if (e.target === lightboxEl || e.target.classList.contains('lightbox-stage')) {
+        closeLightbox();
+      }
+    });
+  }
 
   // ── 縮放控制 ─────────────────────────────────────────
   document.getElementById('zoomIn').addEventListener('click', () => {
@@ -819,6 +899,20 @@
 
   // ── 鍵盤導航 ─────────────────────────────────────────
   document.addEventListener('keydown', (e) => {
+    if (isLightboxOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeLightbox();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepLightbox(1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepLightbox(-1);
+      }
+      return;
+    }
+
     if (isTouring && (e.key === 'Escape' || e.key === ' ')) {
       e.preventDefault();
       stopTour();
@@ -868,51 +962,118 @@
 
   // 鍵盤數字快捷鍵：1/2/3 → 區，0/h → 全覽
   document.addEventListener('keydown', (e) => {
+    if (isLightboxOpen) return;
     if (e.key === '1' && ZONES['1']) navigateTo('zone-1');
     if (e.key === '2' && ZONES['2']) navigateTo('zone-2');
     if (e.key === '3' && ZONES['3']) navigateTo('zone-3');
     if (e.key === '0' || e.key === 'h') goHome();
   });
 
-  // ── 滑鼠拖曳平移 ─────────────────────────────────────
+  // ── 統一 Pointer Events：滑鼠 / 單指拖曳 + 雙指捏合縮放 ──
+  const activePointers = new Map();
   let isDragging = false;
   let hasDragged = false;
   let dragStart = { x: 0, y: 0 };
   let dragOrigin = { tx: 0, ty: 0 };
+  let pinchState = null;
 
-  stage.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    if (e.target.closest('.artwork') || e.target.closest('.zone-label')) return;
-    isDragging = true;
-    hasDragged = false;
-    dragStart.x = e.clientX;
-    dragStart.y = e.clientY;
-    dragOrigin.tx = camera.tx;
-    dragOrigin.ty = camera.ty;
-    stage.classList.add('no-transition');
-    document.body.style.cursor = 'grabbing';
-  });
+  function getPinchMetrics() {
+    const pts = Array.from(activePointers.values());
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    return {
+      dist: Math.hypot(dx, dy) || 1,
+      midX: (pts[0].x + pts[1].x) / 2,
+      midY: (pts[0].y + pts[1].y) / 2
+    };
+  }
 
-  window.addEventListener('mousemove', (e) => {
-    if (!isDragging) return;
-    const dx = e.clientX - dragStart.x;
-    const dy = e.clientY - dragStart.y;
-    if (!hasDragged && Math.hypot(dx, dy) > 5) {
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // 單指滑鼠點擊節點時讓 click 正常觸發；觸控多指時允許捏合縮放
+    if (activePointers.size === 0 && e.pointerType === 'mouse' && (e.target.closest('.artwork') || e.target.closest('.zone-label'))) {
+      return;
+    }
+
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 1) {
+      isDragging = true;
+      hasDragged = false;
+      pinchState = null;
+      dragStart.x = e.clientX;
+      dragStart.y = e.clientY;
+      dragOrigin.tx = camera.tx;
+      dragOrigin.ty = camera.ty;
+      stage.classList.add('no-transition');
+      document.body.style.cursor = 'grabbing';
+    } else if (activePointers.size === 2) {
+      isDragging = false;
       hasDragged = true;
       if (isTouring) stopTour();
+      pinchState = getPinchMetrics();
+      stage.classList.add('no-transition');
     }
-    camera.tx = dragOrigin.tx + dx;
-    camera.ty = dragOrigin.ty + dy;
-    applyTransform(false);
   });
 
-  window.addEventListener('mouseup', () => {
-    if (isDragging) {
+  window.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2 && pinchState) {
+      const next = getPinchMetrics();
+      const ratio = next.dist / pinchState.dist;
+      const dx = next.midX - pinchState.midX;
+      const dy = next.midY - pinchState.midY;
+
+      camera.tx += dx;
+      camera.ty += dy;
+      applyTransform(false);
+      if (Math.abs(ratio - 1) > 0.002) {
+        zoomBy(ratio, next.midX, next.midY, false);
+      }
+      pinchState = next;
+      return;
+    }
+
+    if (isDragging && activePointers.size === 1) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (!hasDragged && Math.hypot(dx, dy) > 5) {
+        hasDragged = true;
+        if (isTouring) stopTour();
+      }
+      if (hasDragged) {
+        camera.tx = dragOrigin.tx + dx;
+        camera.ty = dragOrigin.ty + dy;
+        applyTransform(false);
+      }
+    }
+  });
+
+  function handlePointerEnd(e) {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.delete(e.pointerId);
+
+    if (activePointers.size === 1) {
+      // 雙指鬆開剩單指時平滑接續拖曳，避免畫面跳動
+      const [remaining] = activePointers.values();
+      pinchState = null;
+      isDragging = true;
+      dragStart.x = remaining.x;
+      dragStart.y = remaining.y;
+      dragOrigin.tx = camera.tx;
+      dragOrigin.ty = camera.ty;
+    } else if (activePointers.size === 0) {
       isDragging = false;
+      pinchState = null;
       document.body.style.cursor = '';
       stage.classList.remove('no-transition');
     }
-  });
+  }
+
+  window.addEventListener('pointerup', handlePointerEnd);
+  window.addEventListener('pointercancel', handlePointerEnd);
 
   stage.addEventListener('click', (e) => {
     if (hasDragged) {
@@ -924,23 +1085,42 @@
 
   // 滾輪縮放（以鼠標為錨點平滑累積）
   window.addEventListener('wheel', (e) => {
-    if (e.target.closest('.info-card')) return;
+    if (isLightboxOpen || e.target.closest('.info-card')) return;
     e.preventDefault();
     if (isTouring) stopTour();
     const factor = e.deltaY > 0 ? 1 / 1.12 : 1.12;
     zoomBy(factor, e.clientX, e.clientY, false);
   }, { passive: false });
 
-  // ── 背景粒子動畫 ─────────────────────────────────────
+  // ── 背景粒子動畫（DPR 適配 + 距離平方剪枝 + 背景暫停 + 減弱動態） ──
   function initParticles() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+    let rafId = null;
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const maxDist = 120;
+    const maxDistSq = maxDist * maxDist;
+
+    function resizeCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      canvas.width = Math.floor(viewW * dpr);
+      canvas.height = Math.floor(viewH * dpr);
+      canvas.style.width = viewW + 'px';
+      canvas.style.height = viewH + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    resizeCanvas();
+    particleResizeFn = resizeCanvas;
+
+    const count = viewW < 768 ? 45 : 80;
     const particles = [];
-    const count = 90;
     for (let i = 0; i < count; i++) {
       particles.push({
-        x: Math.random() * canvas.width,
-        y: Math.random() * canvas.height,
+        x: Math.random() * viewW,
+        y: Math.random() * viewH,
         vx: (Math.random() - 0.5) * 0.15,
         vy: (Math.random() - 0.5) * 0.15,
         r: Math.random() * 1.5 + 0.3,
@@ -948,51 +1128,114 @@
       });
     }
 
-    function animate() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      particles.forEach(p => {
-        p.x += p.vx;
-        p.y += p.vy;
-        if (p.x < 0) p.x = canvas.width;
-        if (p.x > canvas.width) p.x = 0;
-        if (p.y < 0) p.y = canvas.height;
-        if (p.y > canvas.height) p.y = 0;
-
+    function drawFrame(stepMovement) {
+      ctx.clearRect(0, 0, viewW, viewH);
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        if (stepMovement) {
+          p.x += p.vx;
+          p.y += p.vy;
+          if (p.x < 0) p.x = viewW;
+          else if (p.x > viewW) p.x = 0;
+          if (p.y < 0) p.y = viewH;
+          else if (p.y > viewH) p.y = 0;
+        }
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(212, 165, 116, ${p.alpha})`;
         ctx.fill();
-      });
+      }
 
+      ctx.lineWidth = 0.4;
       for (let i = 0; i < particles.length; i++) {
+        const a = particles[i];
         for (let j = i + 1; j < particles.length; j++) {
-          const a = particles[i], b = particles[j];
-          const d = Math.hypot(a.x - b.x, a.y - b.y);
-          if (d < 120) {
+          const b = particles[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < maxDistSq) {
+            const d = Math.sqrt(distSq);
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
-            ctx.strokeStyle = `rgba(212, 165, 116, ${(1 - d/120) * 0.1})`;
-            ctx.lineWidth = 0.4;
+            ctx.strokeStyle = `rgba(212, 165, 116, ${(1 - d / maxDist) * 0.1})`;
             ctx.stroke();
           }
         }
       }
-
-      requestAnimationFrame(animate);
     }
-    animate();
+
+    function animate() {
+      if (document.hidden) {
+        rafId = null;
+        return;
+      }
+      drawFrame(true);
+      rafId = requestAnimationFrame(animate);
+    }
+
+    if (reducedMotion) {
+      drawFrame(false);
+    } else {
+      animate();
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+        } else if (rafId === null) {
+          animate();
+        }
+      });
+    }
   }
 
   window.addEventListener('resize', () => {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    if (particleResizeFn) particleResizeFn();
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       const pos = getFramePosition(currentFrame);
       viewAt(pos.x, pos.y, pos.scale, false);
     }, 100);
   });
+
+  // ── 首次載入 30 秒無交互自動開啟自動巡展 ─────────────
+  const IDLE_CANCEL_EVENTS = ['pointerdown', 'wheel', 'keydown', 'touchstart'];
+
+  function cancelInitialIdleAutoPlay() {
+    if (!idleAutoPlayArmed) return;
+    idleAutoPlayArmed = false;
+    clearTimeout(idleAutoPlayTimer);
+    idleAutoPlayTimer = null;
+    IDLE_CANCEL_EVENTS.forEach((evt) => {
+      window.removeEventListener(evt, cancelInitialIdleAutoPlay, true);
+    });
+  }
+
+  function armInitialIdleAutoPlay() {
+    cancelInitialIdleAutoPlay();
+    idleAutoPlayArmed = true;
+    IDLE_CANCEL_EVENTS.forEach((evt) => {
+      window.addEventListener(evt, cancelInitialIdleAutoPlay, { capture: true, passive: true });
+    });
+    idleAutoPlayTimer = setTimeout(() => {
+      cancelInitialIdleAutoPlay();
+      if (!isTouring && !isAutoPlaying && !isLightboxOpen && ARTWORKS.length) {
+        startTour(true);
+      }
+    }, IDLE_AUTOPLAY_MS);
+  }
+
+  // 觸控裝置自動適配操作提示語
+  function updateIntroTipForDevice() {
+    const tipP = document.querySelector('#introTip p');
+    if (!tipP) return;
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      tipP.textContent = '單指拖曳平移 · 雙指縮放 · 點擊作品進入';
+    }
+  }
 
   // 支援瀏覽器前進 / 後退切換展廳
   window.addEventListener('popstate', () => {
@@ -1004,9 +1247,14 @@
 
   // ── 初始化 ───────────────────────────────────────────
   function init() {
+    updateIntroTipForDevice();
     buildExhibitionSwitcher();
     initParticles();
-    loadExhibition(getInitialExhibitionId(), false);
+    loadExhibition(getInitialExhibitionId(), false).then((ok) => {
+      if (ok) {
+        armInitialIdleAutoPlay();
+      }
+    });
   }
 
   if (document.readyState === 'loading') {
