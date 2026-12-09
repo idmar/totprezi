@@ -806,13 +806,24 @@ body.info-open .zoom-controls {
   pointer-events: none;
 }
 
+.lightbox-particle-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 405;
+}
+
 .lightbox-stage {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 0;
+  z-index: 402;
 }
 
 .lightbox-stage img {
@@ -822,6 +833,7 @@ body.info-open .zoom-controls {
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
   border: 1px solid rgba(232, 228, 220, 0.08);
   background: #08080a;
+  transition: opacity 0.35s ease;
 }
 
 .lightbox-close {

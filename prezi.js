@@ -696,7 +696,7 @@
     infoTimer = null;
     infoImageToken++;
     currentInfoArt = null;
-    closeLightbox();
+    closeLightbox({ immediate: true, fromTour: true });
     const card = document.getElementById('infoCard');
     card.classList.add('hidden');
     document.body.classList.remove('info-open');
@@ -706,46 +706,325 @@
     goBack();
   });
 
-  // ── 全屏無裁剪 Lightbox 鑑賞 ─────────────────────────
+  // ── 全屏無裁剪 Lightbox 鑑賞（畫作真實色彩隨機粒子凝聚 / 消解） ──
   const lightboxEl = document.getElementById('lightbox');
   const lightboxImg = document.getElementById('lightboxImage');
   const lightboxZh = document.getElementById('lightboxZh');
   const lightboxEn = document.getElementById('lightboxEn');
   const lightboxMeta = document.getElementById('lightboxMeta');
+  const lbCanvas = document.getElementById('lightboxParticleCanvas');
+  const lbCtx = lbCanvas ? lbCanvas.getContext('2d') : null;
+
+  const LIGHTBOX_EFFECTS = ['ash-drift', 'radial-bloom', 'vertical-rain', 'wave-dissolve'];
+  let lightboxAnimToken = 0;
+  let lightboxRafId = null;
+
+  function pickRandomParticleEffect() {
+    return LIGHTBOX_EFFECTS[Math.floor(Math.random() * LIGHTBOX_EFFECTS.length)];
+  }
+
+  function clearLightboxParticles() {
+    if (lightboxRafId !== null) {
+      cancelAnimationFrame(lightboxRafId);
+      lightboxRafId = null;
+    }
+    if (lbCanvas && lbCtx) {
+      lbCtx.setTransform(1, 0, 0, 1, 0, 0);
+      lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
+    }
+  }
+
+  function sampleArtworkParticles(imgEl, rect, effect, mode) {
+    if (!imgEl || !imgEl.naturalWidth || !rect || rect.width < 20 || rect.height < 20) {
+      return null;
+    }
+    const aspect = rect.width / rect.height;
+    const isMobile = window.innerWidth < 768;
+    const targetCount = isMobile ? 650 : 1250;
+    const cols = Math.max(18, Math.round(Math.sqrt(targetCount * aspect)));
+    const rows = Math.max(14, Math.round(cols / aspect));
+
+    let pixels;
+    try {
+      const off = document.createElement('canvas');
+      off.width = cols;
+      off.height = rows;
+      const octx = off.getContext('2d', { willReadFrequently: true });
+      octx.drawImage(imgEl, 0, 0, cols, rows);
+      pixels = octx.getImageData(0, 0, cols, rows).data;
+    } catch (_) {
+      return null;
+    }
+
+    const cellW = rect.width / cols;
+    const cellH = rect.height / rows;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = Math.hypot(rect.width / 2, rect.height / 2) || 1;
+    const dirSign = Math.random() < 0.5 ? 1 : -1;
+    const particles = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = (r * cols + c) * 4;
+        const a = pixels[idx + 3];
+        if (a < 24) continue;
+        const red = pixels[idx];
+        const green = pixels[idx + 1];
+        const blue = pixels[idx + 2];
+
+        const hx = rect.left + (c + 0.5) * cellW;
+        const hy = rect.top + (r + 0.5) * cellH;
+        const nx = c / Math.max(1, cols - 1);
+        const ny = r / Math.max(1, rows - 1);
+        const dx = hx - cx;
+        const dy = hy - cy;
+        const dist = Math.hypot(dx, dy);
+        const angle = Math.atan2(dy, dx);
+
+        let ox = hx;
+        let oy = hy;
+        let delay = 0;
+
+        if (effect === 'ash-drift') {
+          const drift = 110 + Math.random() * 260;
+          ox = hx + dirSign * (40 + Math.random() * 180) + (Math.random() - 0.5) * 90;
+          oy = hy - drift * (0.45 + Math.random() * 0.8);
+          delay = (1 - ny) * 0.28 + Math.random() * 0.14;
+        } else if (effect === 'radial-bloom') {
+          const swirl = angle + dirSign * (0.55 + Math.random() * 0.85);
+          const spread = dist + 140 + Math.random() * 240;
+          ox = cx + Math.cos(swirl) * spread;
+          oy = cy + Math.sin(swirl) * spread;
+          delay = (dist / maxR) * 0.28 + Math.random() * 0.12;
+        } else if (effect === 'vertical-rain') {
+          const drop = 160 + Math.random() * 260;
+          ox = hx + (Math.random() - 0.5) * 34;
+          oy = hy + (mode === 'assemble' ? -drop : drop);
+          delay = ((c % 7) / 7) * 0.16 + (mode === 'assemble' ? (1 - ny) : ny) * 0.24 + Math.random() * 0.08;
+        } else {
+          // wave-dissolve
+          const waveX = dirSign * (130 + Math.random() * 210);
+          const waveY = Math.sin(nx * Math.PI * 3 + ny * 2) * 95 + (Math.random() - 0.5) * 80;
+          ox = hx + waveX;
+          oy = hy + waveY;
+          delay = (dirSign > 0 ? nx : 1 - nx) * 0.34 + Math.random() * 0.08;
+        }
+
+        particles.push({
+          sx: mode === 'assemble' ? ox : hx,
+          sy: mode === 'assemble' ? oy : hy,
+          ex: mode === 'assemble' ? hx : ox,
+          ey: mode === 'assemble' ? hy : oy,
+          size: Math.max(cellW, cellH) * (0.72 + Math.random() * 0.45),
+          color: `rgb(${red},${green},${blue})`,
+          delay: Math.min(0.42, delay)
+        });
+      }
+    }
+
+    return particles;
+  }
+
+  function runLightboxParticles(mode, effect, onDone) {
+    const token = ++lightboxAnimToken;
+    clearLightboxParticles();
+
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion || !lbCanvas || !lbCtx || !lightboxImg) {
+      if (mode === 'assemble') {
+        lightboxImg.style.opacity = '1';
+      } else {
+        lightboxImg.style.opacity = '0';
+        lightboxEl.classList.add('hidden');
+      }
+      if (onDone) onDone();
+      return;
+    }
+
+    const rect = lightboxImg.getBoundingClientRect();
+    const particles = sampleArtworkParticles(lightboxImg, rect, effect, mode);
+    if (!particles || !particles.length) {
+      if (mode === 'assemble') {
+        lightboxImg.style.opacity = '1';
+      } else {
+        lightboxImg.style.opacity = '0';
+        lightboxEl.classList.add('hidden');
+      }
+      if (onDone) onDone();
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    lbCanvas.width = Math.floor(vw * dpr);
+    lbCanvas.height = Math.floor(vh * dpr);
+    lbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const duration = mode === 'assemble' ? 920 : 860;
+    const startTime = performance.now();
+    let imgRevealed = false;
+    let backdropFaded = false;
+
+    if (mode === 'assemble') {
+      lightboxImg.style.opacity = '0';
+    } else {
+      lightboxImg.style.opacity = '0';
+    }
+
+    function step(now) {
+      if (token !== lightboxAnimToken) return;
+      const rawT = Math.min(1, (now - startTime) / duration);
+      lbCtx.clearRect(0, 0, vw, vh);
+
+      if (mode === 'assemble' && !imgRevealed && rawT >= 0.68) {
+        imgRevealed = true;
+        lightboxImg.style.opacity = '1';
+      }
+      if (mode === 'dissolve' && !backdropFaded && rawT >= 0.55) {
+        backdropFaded = true;
+        lightboxEl.classList.add('hidden');
+      }
+
+      const globalFade = mode === 'assemble'
+        ? (rawT > 0.72 ? 1 - (rawT - 0.72) / 0.28 : 1)
+        : 1;
+
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const localT = Math.max(0, Math.min(1, (rawT - p.delay) / Math.max(0.12, 1 - p.delay)));
+        const eased = mode === 'assemble'
+          ? 1 - Math.pow(1 - localT, 3)
+          : localT * localT * (2.2 - 1.2 * localT);
+
+        const x = p.sx + (p.ex - p.sx) * eased;
+        const y = p.sy + (p.ey - p.sy) * eased;
+        const alpha = mode === 'assemble'
+          ? Math.min(1, localT * 1.8) * globalFade
+          : Math.max(0, 1 - eased) * 0.95;
+
+        if (alpha <= 0.01) continue;
+        const s = mode === 'assemble'
+          ? p.size * (0.55 + 0.45 * eased)
+          : p.size * (1 - 0.45 * eased);
+
+        lbCtx.globalAlpha = alpha;
+        lbCtx.fillStyle = p.color;
+        lbCtx.fillRect(x - s * 0.5, y - s * 0.5, s, s);
+      }
+      lbCtx.globalAlpha = 1;
+
+      if (rawT < 1) {
+        lightboxRafId = requestAnimationFrame(step);
+      } else {
+        clearLightboxParticles();
+        if (mode === 'assemble') {
+          lightboxImg.style.opacity = '1';
+        } else {
+          lightboxEl.classList.add('hidden');
+        }
+        if (onDone) onDone();
+      }
+    }
+
+    lightboxRafId = requestAnimationFrame(step);
+  }
 
   function renderLightboxArt(art) {
     if (!art || !lightboxEl) return;
     currentInfoArt = art;
-    lightboxImg.src = art.image || art.thumb || '';
     lightboxImg.alt = `${art.zh} — ${art.en}`;
     lightboxZh.textContent = art.zh;
     lightboxEn.textContent = art.en;
     lightboxMeta.textContent = [art.year, art.medium, art.size].filter(Boolean).join(' · ');
   }
 
-  function openLightbox(art = currentInfoArt) {
-    if (!art || !lightboxEl) return;
-    if (isTouring) stopTour();
-    renderLightboxArt(art);
-    isLightboxOpen = true;
-    lightboxEl.classList.remove('hidden');
+  function waitImageReady(imgEl, src, timeoutMs = 900) {
+    return new Promise((resolve) => {
+      if (!src) return resolve();
+      const done = () => resolve();
+      const timer = setTimeout(done, timeoutMs);
+      const finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      imgEl.onload = finish;
+      imgEl.onerror = finish;
+      if (imgEl.getAttribute('src') === src && imgEl.complete && imgEl.naturalWidth > 0) {
+        finish();
+      } else {
+        imgEl.src = src;
+      }
+    });
   }
 
-  function closeLightbox() {
-    if (!isLightboxOpen || !lightboxEl) return;
+  function openLightbox(art = currentInfoArt, options = {}) {
+    if (!art || !lightboxEl) return;
+    const { fromTour = false, onReady = null } = options;
+    if (!fromTour && isTouring) stopTour();
+
+    const openToken = ++lightboxAnimToken;
+    clearLightboxParticles();
+    renderLightboxArt(art);
+
+    const effect = pickRandomParticleEffect();
+    lightboxEl.dataset.particleEffect = effect;
+    lightboxImg.style.opacity = '0';
+    isLightboxOpen = true;
+    lightboxEl.classList.remove('hidden');
+
+    const targetSrc = art.image || art.thumb || '';
+    waitImageReady(lightboxImg, targetSrc).then(() => {
+      if (openToken !== lightboxAnimToken || !isLightboxOpen) return;
+      requestAnimationFrame(() => {
+        if (openToken !== lightboxAnimToken || !isLightboxOpen) return;
+        runLightboxParticles('assemble', effect, () => {
+          if (onReady) onReady();
+        });
+      });
+    });
+  }
+
+  function closeLightbox(options = {}) {
+    if (!lightboxEl) return;
+    const { immediate = false, fromTour = false, onComplete = null } = options;
+    if (!fromTour && isTouring) stopTour();
+
+    if (!isLightboxOpen) {
+      clearLightboxParticles();
+      lightboxEl.classList.add('hidden');
+      if (onComplete) onComplete();
+      return;
+    }
+
     isLightboxOpen = false;
-    lightboxEl.classList.add('hidden');
+    if (immediate) {
+      lightboxAnimToken++;
+      clearLightboxParticles();
+      lightboxImg.style.opacity = '0';
+      lightboxEl.classList.add('hidden');
+      if (onComplete) onComplete();
+      return;
+    }
+
+    const effect = pickRandomParticleEffect();
+    lightboxEl.dataset.particleEffect = effect;
+    runLightboxParticles('dissolve', effect, () => {
+      if (onComplete) onComplete();
+    });
   }
 
   function stepLightbox(delta) {
     if (!isLightboxOpen || !ARTWORKS.length) return;
+    if (isTouring) stopTour();
     const idx = currentInfoArt ? ARTWORKS.findIndex(a => a.id === currentInfoArt.id) : 0;
     const nextIdx = (idx + delta + ARTWORKS.length) % ARTWORKS.length;
     const nextArt = ARTWORKS[nextIdx];
-    renderLightboxArt(nextArt);
-    // 同步更新背景舞台與信息卡
+    // 同步更新背景舞台與信息卡，並以隨機粒子效果展現下一幅
     navigateTo('work-' + nextArt.id, nextArt);
     showInfoCard(nextArt);
+    openLightbox(nextArt);
   }
 
   const infoImageWrap = document.getElementById('infoImageWrap');
@@ -760,7 +1039,7 @@
     });
   }
   if (lightboxEl) {
-    document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
+    document.getElementById('lightboxClose').addEventListener('click', () => closeLightbox());
     document.getElementById('lightboxPrev').addEventListener('click', (e) => {
       e.stopPropagation();
       stepLightbox(-1);
@@ -795,6 +1074,7 @@
   // ── Tour 導覽 & 跨展廳無縫自動巡展 ──────────────────
   const tourBtnEl = document.getElementById('tourBtn');
   const autoPlayBtnEl = document.getElementById('autoPlayBtn');
+  let tourStepToken = 0;
 
   tourBtnEl.addEventListener('click', () => {
     if (isTouring && !isAutoPlaying) stopTour();
@@ -814,6 +1094,7 @@
     isTouring = true;
     isAutoPlaying = loopAll;
     tourIndex = 0;
+    tourStepToken++;
 
     if (loopAll && autoPlayBtnEl) {
       autoPlayBtnEl.classList.add('active');
@@ -834,6 +1115,7 @@
   }
 
   function stopTour() {
+    tourStepToken++;
     isTouring = false;
     isAutoPlaying = false;
     clearTimeout(tourTimer);
@@ -854,6 +1136,7 @@
 
   function nextTourStep() {
     if (!isTouring) return;
+    const myToken = ++tourStepToken;
 
     if (tourIndex >= ARTWORKS.length) {
       if (isAutoPlaying && EXHIBITIONS.length > 1) {
@@ -862,15 +1145,15 @@
         const nextId = getNextExhibitionId();
         prefetchExhibition(nextId);
         tourTimer = setTimeout(async () => {
-          if (!isAutoPlaying) return;
+          if (!isAutoPlaying || myToken !== tourStepToken) return;
           const ok = await loadExhibition(nextId, true, { seamless: true, keepAutoPlay: true });
-          if (!ok || !isAutoPlaying) return;
+          if (!ok || !isAutoPlaying || myToken !== tourStepToken) return;
           tourIndex = 0;
           updateTourProgress(0);
-          // 預取再下一個展廳
           prefetchExhibition(getNextExhibitionId());
-          // 停留 2.2 秒展示新展廳主卡，隨後自動進入第一件作品
-          tourTimer = setTimeout(() => nextTourStep(), 2200);
+          tourTimer = setTimeout(() => {
+            if (isAutoPlaying && myToken === tourStepToken) nextTourStep();
+          }, 2200);
         }, 1800);
         return;
       }
@@ -881,9 +1164,33 @@
 
     const art = ARTWORKS[tourIndex];
     tourIndex++;
+    // 1. 鏡頭移至該畫作並在 800ms 後展開右側信息卡標籤
     navigateTo('work-' + art.id, art, { fromTour: true });
     updateTourProgress(tourIndex);
-    tourTimer = setTimeout(nextTourStep, isAutoPlaying ? 5500 : 6000);
+
+    // 2. 右側信息卡展示 ~2.2 秒後，以隨機粒子效果自動展開全屏鑑賞
+    tourTimer = setTimeout(() => {
+      if (!isTouring || myToken !== tourStepToken) return;
+      openLightbox(art, {
+        fromTour: true,
+        onReady: () => {
+          if (!isTouring || myToken !== tourStepToken) return;
+          // 3. 全屏鑑賞清晰停留 5 秒後，以隨機粒子消解關閉並進入下一幅
+          tourTimer = setTimeout(() => {
+            if (!isTouring || myToken !== tourStepToken) return;
+            closeLightbox({
+              fromTour: true,
+              onComplete: () => {
+                if (!isTouring || myToken !== tourStepToken) return;
+                tourTimer = setTimeout(() => {
+                  if (isTouring && myToken === tourStepToken) nextTourStep();
+                }, 650);
+              }
+            });
+          }, 5000);
+        }
+      });
+    }, 3000);
   }
 
   function updateTourProgress(step = tourIndex) {
