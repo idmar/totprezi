@@ -912,6 +912,73 @@ body.info-open .zoom-controls {
   letter-spacing: 0.12em;
 }
 
+/* ─── 展廳原創純音樂開關 ─────────────────────────── */
+.audio-btn {
+  position: fixed;
+  bottom: 40px;
+  left: 40px;
+  background: rgba(10, 10, 12, 0.7);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(232, 228, 220, 0.16);
+  color: var(--ink-dim);
+  padding: 13px 20px;
+  cursor: pointer;
+  font-family: var(--serif-zh);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  transition: all 0.35s ease;
+  z-index: 100;
+}
+
+.audio-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.audio-btn.playing {
+  border-color: rgba(212, 165, 116, 0.55);
+  color: var(--gold);
+  background: rgba(212, 165, 116, 0.08);
+}
+
+.audio-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+  width: 12px;
+}
+
+.audio-bars span {
+  display: block;
+  width: 2px;
+  height: 4px;
+  background: currentColor;
+  transition: height 0.3s ease;
+}
+
+.audio-bars span:nth-child(2) { height: 7px; }
+.audio-bars span:nth-child(3) { height: 5px; }
+
+.audio-btn.playing .audio-bars span {
+  animation: audio-wave 1.5s ease-in-out infinite;
+}
+.audio-btn.playing .audio-bars span:nth-child(2) {
+  animation-delay: 0.25s;
+}
+.audio-btn.playing .audio-bars span:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+@keyframes audio-wave {
+  0%, 100% { height: 3px; }
+  50% { height: 12px; }
+}
+
 /* ─── 響應式 ─────────────────────────────────────── */
 @media (max-width: 768px) {
   .breadcrumb { top: 15px; left: 15px; font-size: 11px; padding: 8px 14px; }
@@ -920,7 +987,9 @@ body.info-open .zoom-controls {
   .zoom-controls { right: 15px; }
   .zoom-controls button { width: 36px; height: 36px; font-size: 16px; }
   .tour-controls { bottom: 20px; right: 15px; left: 15px; justify-content: flex-end; gap: 8px; transition: opacity 0.3s ease; }
-  body.info-open .tour-controls { opacity: 0; pointer-events: none; }
+  body.info-open .tour-controls,
+  body.info-open .audio-btn { opacity: 0; pointer-events: none; }
+  .audio-btn { bottom: 68px; left: 15px; padding: 8px 12px; font-size: 11px; letter-spacing: 0.1em; }
   .tour-btn { padding: 10px 14px; font-size: 11px; letter-spacing: 0.1em; gap: 6px; }
   .tour-progress { bottom: 72px; right: 15px; min-width: 190px; }
   .info-card {
@@ -930,7 +999,7 @@ body.info-open .zoom-controls {
   }
   .info-card:not(.hidden) { transform: translateY(0); }
   .info-body { padding: 20px 22px; }
-  .intro-tip { font-size: 10px; bottom: 90px; }
+  .intro-tip { font-size: 10px; bottom: 116px; }
   .lightbox { padding: 56px 18px 84px; }
   .lightbox-nav { width: 38px; height: 48px; font-size: 24px; }
   .lightbox-prev { left: 8px; }

@@ -269,6 +269,9 @@
 
       currentExhibitionId = entry.id;
       updateSwitcherActive(entry.id);
+      if (window.ExhibitionAudio) {
+        window.ExhibitionAudio.setExhibition(entry.id);
+      }
 
       if (pushUrl) {
         const url = new URL(window.location.href);
@@ -1250,6 +1253,12 @@
     updateIntroTipForDevice();
     buildExhibitionSwitcher();
     initParticles();
+
+    const audioBtn = document.getElementById('audioBtn');
+    if (audioBtn && window.ExhibitionAudio) {
+      audioBtn.addEventListener('click', () => window.ExhibitionAudio.toggle());
+    }
+
     loadExhibition(getInitialExhibitionId(), false).then((ok) => {
       if (ok) {
         armInitialIdleAutoPlay();
