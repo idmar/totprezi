@@ -87,11 +87,17 @@
     <button id="zoomReset" title="回到全覽 Reset">⌂</button>
   </div>
 
-  <!-- 導覽按鈕 -->
-  <button id="tourBtn" class="tour-btn">
-    <span class="play-icon">▶</span>
-    <span class="tour-text">Guide Me · 帶我走一遍</span>
-  </button>
+  <!-- 導覽與自動巡展控制 -->
+  <div class="tour-controls">
+    <button id="autoPlayBtn" class="tour-btn auto-play-btn" title="無縫循環播放所有展廳">
+      <span class="play-icon">∞</span>
+      <span class="tour-text">自動巡展 · Auto Play</span>
+    </button>
+    <button id="tourBtn" class="tour-btn">
+      <span class="play-icon">▶</span>
+      <span class="tour-text">Guide Me · 帶我走一遍</span>
+    </button>
+  </div>
 
   <!-- 進度指示器 -->
   <div class="tour-progress hidden" id="tourProgress">

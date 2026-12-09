@@ -67,12 +67,12 @@ body:active { cursor: grabbing; }
   width: 4000px;
   height: 2800px;
   transform-origin: 0 0;
-  will-change: transform;
-  transition: transform 1.4s cubic-bezier(0.65, 0, 0.35, 1);
+  will-change: transform, opacity;
+  transition: transform 1.4s cubic-bezier(0.65, 0, 0.35, 1), opacity 0.55s ease;
   z-index: 10;
 }
 
-#stage.no-transition { transition: none; }
+#stage.no-transition { transition: opacity 0.55s ease; }
 
 #constellation {
   position: absolute;
@@ -459,30 +459,48 @@ body.info-open .zoom-controls {
   color: var(--gold);
 }
 
-/* 導覽按鈕 */
-.tour-btn {
+/* 導覽與自動巡展控制組 */
+.tour-controls {
   position: fixed;
   bottom: 40px;
   right: 40px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 100;
+}
+
+.tour-btn {
   background: rgba(10,10,12,0.7);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--gold);
   color: var(--gold);
-  padding: 16px 28px;
+  padding: 15px 24px;
   cursor: pointer;
   font-family: var(--serif-zh);
   font-size: 13px;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.18em;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   transition: all 0.4s ease;
-  z-index: 100;
+  white-space: nowrap;
+}
+
+.tour-btn.auto-play-btn {
+  border-color: rgba(232, 228, 220, 0.25);
+  color: var(--ink);
+}
+
+.tour-btn.auto-play-btn .play-icon {
+  font-size: 15px;
+  line-height: 1;
 }
 
 .tour-btn:hover {
   background: var(--gold);
+  border-color: var(--gold);
   color: var(--bg-1);
   transform: translateY(-2px);
   box-shadow: 0 10px 30px rgba(212,165,116,0.3);
@@ -744,7 +762,9 @@ body.info-open .zoom-controls {
   .exhibition-tab { font-size: 11px; padding: 6px 10px; letter-spacing: 0.1em; }
   .zoom-controls { right: 15px; }
   .zoom-controls button { width: 36px; height: 36px; font-size: 16px; }
-  .tour-btn { bottom: 20px; right: 20px; padding: 12px 18px; font-size: 11px; }
+  .tour-controls { bottom: 20px; right: 15px; left: 15px; justify-content: flex-end; gap: 8px; }
+  .tour-btn { padding: 10px 14px; font-size: 11px; letter-spacing: 0.1em; gap: 6px; }
+  .tour-progress { bottom: 72px; right: 15px; min-width: 190px; }
   .info-card {
     top: auto; bottom: 0; right: 0;
     width: 100%; max-height: 70vh;

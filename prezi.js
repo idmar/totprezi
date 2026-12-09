@@ -28,11 +28,13 @@
   let ZONES = {};
   let currentExhibitionId = null;
   const exhibitionCache = new Map();
+  const prefetchedExhibitions = new Set();
 
   // ── 畫布導航狀態 ─────────────────────────────────────
   let currentFrame = 'center';
   let history = ['center'];
   let isTouring = false;
+  let isAutoPlaying = false;
   let tourTimer = null;
   let tourIndex = 0;
   let infoTimer = null;
@@ -193,16 +195,60 @@
     });
   }
 
-  async function loadExhibition(id, pushUrl = true) {
-    const entry = EXHIBITIONS.find(e => e.id === id) || EXHIBITIONS[0];
-    if (!entry) return;
+  function getNextExhibitionId() {
+    if (!Array.isArray(EXHIBITIONS) || !EXHIBITIONS.length) return null;
+    const idx = EXHIBITIONS.findIndex(e => e.id === currentExhibitionId);
+    const nextIdx = (idx + 1) % EXHIBITIONS.length;
+    return EXHIBITIONS[nextIdx].id;
+  }
 
+  function getCurrentExhibitionMeta() {
+    return EXHIBITIONS.find(e => e.id === currentExhibitionId) || EXHIBITIONS[0];
+  }
+
+  async function prefetchExhibition(id) {
+    if (!id || prefetchedExhibitions.has(id)) return;
+    const entry = EXHIBITIONS.find(e => e.id === id);
+    if (!entry) return;
+    prefetchedExhibitions.add(id);
+    try {
+      let data = exhibitionCache.get(entry.id);
+      if (!data) {
+        const res = await fetch(entry.file);
+        if (!res.ok) return;
+        data = await res.json();
+        exhibitionCache.set(entry.id, data);
+      }
+      (data.artworks || []).forEach((art) => {
+        const img = new Image();
+        img.src = art.thumb || art.image;
+      });
+    } catch (_) {
+      prefetchedExhibitions.delete(id);
+    }
+  }
+
+  async function loadExhibition(id, pushUrl = true, options = {}) {
+    const entry = EXHIBITIONS.find(e => e.id === id) || EXHIBITIONS[0];
+    if (!entry) return false;
+
+    const { seamless = false, keepAutoPlay = false } = options;
     const token = ++loadRequestToken;
-    if (isTouring) stopTour();
+
+    if (!keepAutoPlay && isTouring) {
+      stopTour();
+    }
     clearTimeout(infoTimer);
     infoTimer = null;
     hideInfoCard();
-    showLoader();
+
+    if (seamless) {
+      stage.style.opacity = '0';
+      await new Promise((r) => setTimeout(r, 420));
+      if (token !== loadRequestToken) return false;
+    } else {
+      showLoader();
+    }
 
     try {
       let data = exhibitionCache.get(entry.id);
@@ -212,7 +258,7 @@
         data = await res.json();
         exhibitionCache.set(entry.id, data);
       }
-      if (token !== loadRequestToken) return;
+      if (token !== loadRequestToken) return false;
 
       currentExhibitionId = entry.id;
       updateSwitcherActive(entry.id);
@@ -242,7 +288,12 @@
       buildZoneLabels();
       buildArtworks();
       buildConstellation();
-      preloadThumbnails(ARTWORKS, token);
+
+      if (!seamless) {
+        preloadThumbnails(ARTWORKS, token);
+      } else {
+        hideLoader();
+      }
 
       // 重置導航歷史與視角
       history.length = 0;
@@ -251,15 +302,19 @@
       updateBreadcrumb();
       updateZoneHighlights();
 
+      const pos = getFramePosition('center');
+      viewAt(pos.x, pos.y, pos.scale, false);
+
       requestAnimationFrame(() => {
         if (token !== loadRequestToken) return;
-        const pos = getFramePosition('center');
         stage.style.opacity = '1';
-        viewAt(pos.x, pos.y, pos.scale, false);
       });
+      return true;
     } catch (err) {
       console.error('Failed to load exhibition:', err);
+      stage.style.opacity = '1';
       hideLoader();
+      return false;
     }
   }
 
@@ -654,48 +709,98 @@
     if (currentFrame !== 'center') goHome();
   });
 
-  // ── Tour 導覽 ───────────────────────────────────────
-  document.getElementById('tourBtn').addEventListener('click', () => {
-    if (isTouring) stopTour();
-    else startTour();
+  // ── Tour 導覽 & 跨展廳無縫自動巡展 ──────────────────
+  const tourBtnEl = document.getElementById('tourBtn');
+  const autoPlayBtnEl = document.getElementById('autoPlayBtn');
+
+  tourBtnEl.addEventListener('click', () => {
+    if (isTouring && !isAutoPlaying) stopTour();
+    else startTour(false);
   });
 
-  function startTour() {
+  if (autoPlayBtnEl) {
+    autoPlayBtnEl.addEventListener('click', () => {
+      if (isAutoPlaying) stopTour();
+      else startTour(true);
+    });
+  }
+
+  function startTour(loopAll = false) {
     if (!ARTWORKS.length) return;
-    clearTimeout(tourTimer);
+    stopTour();
     isTouring = true;
+    isAutoPlaying = loopAll;
     tourIndex = 0;
-    document.getElementById('tourBtn').classList.add('active');
-    document.querySelector('.tour-btn .play-icon').textContent = '■';
-    document.querySelector('.tour-btn .tour-text').textContent = 'Stop · 停止導覽';
+
+    if (loopAll && autoPlayBtnEl) {
+      autoPlayBtnEl.classList.add('active');
+      autoPlayBtnEl.querySelector('.play-icon').textContent = '■';
+      autoPlayBtnEl.querySelector('.tour-text').textContent = '停止巡展 · Stop Loop';
+      // 提前在背景預取下一個展廳的數據與縮圖，實現切換零等待
+      prefetchExhibition(getNextExhibitionId());
+    } else {
+      tourBtnEl.classList.add('active');
+      tourBtnEl.querySelector('.play-icon').textContent = '■';
+      tourBtnEl.querySelector('.tour-text').textContent = 'Stop · 停止導覽';
+    }
+
     document.getElementById('tourProgress').classList.remove('hidden');
     updateTourProgress(0);
     goHome({ fromTour: true });
-    tourTimer = setTimeout(() => nextTourStep(), 1200);
+    tourTimer = setTimeout(() => nextTourStep(), 1400);
   }
 
   function stopTour() {
     isTouring = false;
+    isAutoPlaying = false;
     clearTimeout(tourTimer);
     tourTimer = null;
-    document.getElementById('tourBtn').classList.remove('active');
-    document.querySelector('.tour-btn .play-icon').textContent = '▶';
-    document.querySelector('.tour-btn .tour-text').textContent = 'Guide Me · 帶我走一遍';
+
+    tourBtnEl.classList.remove('active');
+    tourBtnEl.querySelector('.play-icon').textContent = '▶';
+    tourBtnEl.querySelector('.tour-text').textContent = 'Guide Me · 帶我走一遍';
+
+    if (autoPlayBtnEl) {
+      autoPlayBtnEl.classList.remove('active');
+      autoPlayBtnEl.querySelector('.play-icon').textContent = '∞';
+      autoPlayBtnEl.querySelector('.tour-text').textContent = '自動巡展 · Auto Play';
+    }
+
     document.getElementById('tourProgress').classList.add('hidden');
   }
 
   function nextTourStep() {
     if (!isTouring) return;
+
     if (tourIndex >= ARTWORKS.length) {
+      if (isAutoPlaying && EXHIBITIONS.length > 1) {
+        // 先平滑回到當前展廳全覽作收尾，再無縫切換至下一個展廳循環播放
+        goHome({ fromTour: true });
+        const nextId = getNextExhibitionId();
+        prefetchExhibition(nextId);
+        tourTimer = setTimeout(async () => {
+          if (!isAutoPlaying) return;
+          const ok = await loadExhibition(nextId, true, { seamless: true, keepAutoPlay: true });
+          if (!ok || !isAutoPlaying) return;
+          tourIndex = 0;
+          updateTourProgress(0);
+          // 預取再下一個展廳
+          prefetchExhibition(getNextExhibitionId());
+          // 停留 2.2 秒展示新展廳主卡，隨後自動進入第一件作品
+          tourTimer = setTimeout(() => nextTourStep(), 2200);
+        }, 1800);
+        return;
+      }
       stopTour();
       goHome();
       return;
     }
+
     const art = ARTWORKS[tourIndex];
     tourIndex++;
     navigateTo('work-' + art.id, art, { fromTour: true });
     updateTourProgress(tourIndex);
-    tourTimer = setTimeout(nextTourStep, 6000);
+    tourTimer = setTimeout(nextTourStep, isAutoPlaying ? 5500 : 6000);
   }
 
   function updateTourProgress(step = tourIndex) {
@@ -703,7 +808,13 @@
     const text = document.getElementById('progressText');
     const total = ARTWORKS.length || 1;
     fill.style.width = ((step) / total * 100) + '%';
-    text.textContent = `${step} / ${ARTWORKS.length}`;
+    if (isAutoPlaying) {
+      const meta = getCurrentExhibitionMeta();
+      const label = meta ? meta.shortLabel : '';
+      text.textContent = `巡展 · ${label} · ${step} / ${ARTWORKS.length}`;
+    } else {
+      text.textContent = `${step} / ${ARTWORKS.length}`;
+    }
   }
 
   // ── 鍵盤導航 ─────────────────────────────────────────
