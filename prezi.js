@@ -706,124 +706,27 @@
     goBack();
   });
 
-  // ── 全屏無裁剪 Lightbox 鑑賞（畫作真實色彩隨機粒子凝聚 / 消解） ──
+  // ── 全屏無裁剪 Lightbox 鑑賞（WebGL 3D 畫作原色星塵凝聚 / 消解） ──
   const lightboxEl = document.getElementById('lightbox');
   const lightboxImg = document.getElementById('lightboxImage');
   const lightboxZh = document.getElementById('lightboxZh');
   const lightboxEn = document.getElementById('lightboxEn');
   const lightboxMeta = document.getElementById('lightboxMeta');
   const lbCanvas = document.getElementById('lightboxParticleCanvas');
-  const lbCtx = lbCanvas ? lbCanvas.getContext('2d') : null;
 
-  const LIGHTBOX_EFFECTS = ['ash-drift', 'radial-bloom', 'vertical-rain', 'wave-dissolve'];
   let lightboxAnimToken = 0;
-  let lightboxRafId = null;
 
   function pickRandomParticleEffect() {
-    return LIGHTBOX_EFFECTS[Math.floor(Math.random() * LIGHTBOX_EFFECTS.length)];
+    if (window.LightboxStardust) {
+      return window.LightboxStardust.pickRandomEffect();
+    }
+    return 'stardust-wind';
   }
 
   function clearLightboxParticles() {
-    if (lightboxRafId !== null) {
-      cancelAnimationFrame(lightboxRafId);
-      lightboxRafId = null;
+    if (window.LightboxStardust) {
+      window.LightboxStardust.clear();
     }
-    if (lbCanvas && lbCtx) {
-      lbCtx.setTransform(1, 0, 0, 1, 0, 0);
-      lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
-    }
-  }
-
-  function sampleArtworkParticles(imgEl, rect, effect, mode) {
-    if (!imgEl || !imgEl.naturalWidth || !rect || rect.width < 20 || rect.height < 20) {
-      return null;
-    }
-    const aspect = rect.width / rect.height;
-    const isMobile = window.innerWidth < 768;
-    const targetCount = isMobile ? 650 : 1250;
-    const cols = Math.max(18, Math.round(Math.sqrt(targetCount * aspect)));
-    const rows = Math.max(14, Math.round(cols / aspect));
-
-    let pixels;
-    try {
-      const off = document.createElement('canvas');
-      off.width = cols;
-      off.height = rows;
-      const octx = off.getContext('2d', { willReadFrequently: true });
-      octx.drawImage(imgEl, 0, 0, cols, rows);
-      pixels = octx.getImageData(0, 0, cols, rows).data;
-    } catch (_) {
-      return null;
-    }
-
-    const cellW = rect.width / cols;
-    const cellH = rect.height / rows;
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const maxR = Math.hypot(rect.width / 2, rect.height / 2) || 1;
-    const dirSign = Math.random() < 0.5 ? 1 : -1;
-    const particles = [];
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const idx = (r * cols + c) * 4;
-        const a = pixels[idx + 3];
-        if (a < 24) continue;
-        const red = pixels[idx];
-        const green = pixels[idx + 1];
-        const blue = pixels[idx + 2];
-
-        const hx = rect.left + (c + 0.5) * cellW;
-        const hy = rect.top + (r + 0.5) * cellH;
-        const nx = c / Math.max(1, cols - 1);
-        const ny = r / Math.max(1, rows - 1);
-        const dx = hx - cx;
-        const dy = hy - cy;
-        const dist = Math.hypot(dx, dy);
-        const angle = Math.atan2(dy, dx);
-
-        let ox = hx;
-        let oy = hy;
-        let delay = 0;
-
-        if (effect === 'ash-drift') {
-          const drift = 110 + Math.random() * 260;
-          ox = hx + dirSign * (40 + Math.random() * 180) + (Math.random() - 0.5) * 90;
-          oy = hy - drift * (0.45 + Math.random() * 0.8);
-          delay = (1 - ny) * 0.28 + Math.random() * 0.14;
-        } else if (effect === 'radial-bloom') {
-          const swirl = angle + dirSign * (0.55 + Math.random() * 0.85);
-          const spread = dist + 140 + Math.random() * 240;
-          ox = cx + Math.cos(swirl) * spread;
-          oy = cy + Math.sin(swirl) * spread;
-          delay = (dist / maxR) * 0.28 + Math.random() * 0.12;
-        } else if (effect === 'vertical-rain') {
-          const drop = 160 + Math.random() * 260;
-          ox = hx + (Math.random() - 0.5) * 34;
-          oy = hy + (mode === 'assemble' ? -drop : drop);
-          delay = ((c % 7) / 7) * 0.16 + (mode === 'assemble' ? (1 - ny) : ny) * 0.24 + Math.random() * 0.08;
-        } else {
-          // wave-dissolve
-          const waveX = dirSign * (130 + Math.random() * 210);
-          const waveY = Math.sin(nx * Math.PI * 3 + ny * 2) * 95 + (Math.random() - 0.5) * 80;
-          ox = hx + waveX;
-          oy = hy + waveY;
-          delay = (dirSign > 0 ? nx : 1 - nx) * 0.34 + Math.random() * 0.08;
-        }
-
-        particles.push({
-          sx: mode === 'assemble' ? ox : hx,
-          sy: mode === 'assemble' ? oy : hy,
-          ex: mode === 'assemble' ? hx : ox,
-          ey: mode === 'assemble' ? hy : oy,
-          size: Math.max(cellW, cellH) * (0.72 + Math.random() * 0.45),
-          color: `rgb(${red},${green},${blue})`,
-          delay: Math.min(0.42, delay)
-        });
-      }
-    }
-
-    return particles;
   }
 
   function runLightboxParticles(mode, effect, onDone) {
@@ -831,7 +734,8 @@
     clearLightboxParticles();
 
     const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion || !lbCanvas || !lbCtx || !lightboxImg) {
+    const fallback = () => {
+      if (token !== lightboxAnimToken) return;
       if (mode === 'assemble') {
         lightboxImg.style.opacity = '1';
       } else {
@@ -839,86 +743,34 @@
         lightboxEl.classList.add('hidden');
       }
       if (onDone) onDone();
+    };
+
+    if (reducedMotion || !lbCanvas || !lightboxImg || !window.LightboxStardust) {
+      fallback();
       return;
     }
 
     const rect = lightboxImg.getBoundingClientRect();
-    const particles = sampleArtworkParticles(lightboxImg, rect, effect, mode);
-    if (!particles || !particles.length) {
-      if (mode === 'assemble') {
-        lightboxImg.style.opacity = '1';
-      } else {
-        lightboxImg.style.opacity = '0';
-        lightboxEl.classList.add('hidden');
-      }
-      if (onDone) onDone();
-      return;
-    }
+    lightboxImg.style.opacity = '0';
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    lbCanvas.width = Math.floor(vw * dpr);
-    lbCanvas.height = Math.floor(vh * dpr);
-    lbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const duration = mode === 'assemble' ? 920 : 860;
-    const startTime = performance.now();
-    let imgRevealed = false;
-    let backdropFaded = false;
-
-    if (mode === 'assemble') {
-      lightboxImg.style.opacity = '0';
-    } else {
-      lightboxImg.style.opacity = '0';
-    }
-
-    function step(now) {
-      if (token !== lightboxAnimToken) return;
-      const rawT = Math.min(1, (now - startTime) / duration);
-      lbCtx.clearRect(0, 0, vw, vh);
-
-      if (mode === 'assemble' && !imgRevealed && rawT >= 0.68) {
-        imgRevealed = true;
-        lightboxImg.style.opacity = '1';
-      }
-      if (mode === 'dissolve' && !backdropFaded && rawT >= 0.55) {
-        backdropFaded = true;
-        lightboxEl.classList.add('hidden');
-      }
-
-      const globalFade = mode === 'assemble'
-        ? (rawT > 0.72 ? 1 - (rawT - 0.72) / 0.28 : 1)
-        : 1;
-
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
-        const localT = Math.max(0, Math.min(1, (rawT - p.delay) / Math.max(0.12, 1 - p.delay)));
-        const eased = mode === 'assemble'
-          ? 1 - Math.pow(1 - localT, 3)
-          : localT * localT * (2.2 - 1.2 * localT);
-
-        const x = p.sx + (p.ex - p.sx) * eased;
-        const y = p.sy + (p.ey - p.sy) * eased;
-        const alpha = mode === 'assemble'
-          ? Math.min(1, localT * 1.8) * globalFade
-          : Math.max(0, 1 - eased) * 0.95;
-
-        if (alpha <= 0.01) continue;
-        const s = mode === 'assemble'
-          ? p.size * (0.55 + 0.45 * eased)
-          : p.size * (1 - 0.45 * eased);
-
-        lbCtx.globalAlpha = alpha;
-        lbCtx.fillStyle = p.color;
-        lbCtx.fillRect(x - s * 0.5, y - s * 0.5, s, s);
-      }
-      lbCtx.globalAlpha = 1;
-
-      if (rawT < 1) {
-        lightboxRafId = requestAnimationFrame(step);
-      } else {
-        clearLightboxParticles();
+    const started = window.LightboxStardust.play({
+      targetCanvas: lbCanvas,
+      imgEl: lightboxImg,
+      rect,
+      mode,
+      effect,
+      onReveal: () => {
+        if (token === lightboxAnimToken && isLightboxOpen) {
+          lightboxImg.style.opacity = '1';
+        }
+      },
+      onBackdropFade: () => {
+        if (token === lightboxAnimToken) {
+          lightboxEl.classList.add('hidden');
+        }
+      },
+      onComplete: () => {
+        if (token !== lightboxAnimToken) return;
         if (mode === 'assemble') {
           lightboxImg.style.opacity = '1';
         } else {
@@ -926,9 +778,11 @@
         }
         if (onDone) onDone();
       }
-    }
+    });
 
-    lightboxRafId = requestAnimationFrame(step);
+    if (!started) {
+      fallback();
+    }
   }
 
   function renderLightboxArt(art) {
@@ -940,7 +794,7 @@
     lightboxMeta.textContent = [art.year, art.medium, art.size].filter(Boolean).join(' · ');
   }
 
-  function waitImageReady(imgEl, src, timeoutMs = 900) {
+  function waitImageReady(imgEl, src, timeoutMs = 2500) {
     return new Promise((resolve) => {
       if (!src) return resolve();
       const done = () => resolve();
