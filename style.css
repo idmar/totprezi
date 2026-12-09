@@ -287,6 +287,10 @@ body:active { cursor: grabbing; }
   z-index: 10;
 }
 .artwork:hover::after { border-color: rgba(212,165,116,0.4); }
+.artwork.is-active {
+  border-color: rgba(212,165,116,0.45);
+  box-shadow: 0 20px 50px rgba(0,0,0,0.6), 0 0 0 1px rgba(212,165,116,0.35);
+}
 
 .artwork-image {
   width: 100%;
@@ -373,6 +377,48 @@ body:active { cursor: grabbing; }
 
 .sep { color: var(--ink-mute); }
 
+/* 多展廳切換器 */
+.exhibition-switcher {
+  position: fixed;
+  top: 30px;
+  right: 40px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(10, 10, 12, 0.65);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  padding: 6px;
+  border: 1px solid rgba(232, 228, 220, 0.08);
+  z-index: 250;
+}
+
+.exhibition-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-dim);
+  font-family: var(--serif-zh);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  white-space: nowrap;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.exhibition-tab:hover {
+  color: var(--ink);
+}
+
+.exhibition-tab.active {
+  color: var(--gold);
+  border-color: rgba(212, 165, 116, 0.4);
+  background: rgba(212, 165, 116, 0.08);
+}
+
 /* 縮放控制 */
 .zoom-controls {
   position: fixed;
@@ -383,6 +429,12 @@ body:active { cursor: grabbing; }
   flex-direction: column;
   gap: 8px;
   z-index: 100;
+  transition: opacity 0.35s ease;
+}
+
+body.info-open .zoom-controls {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .zoom-controls button {
@@ -688,6 +740,8 @@ body:active { cursor: grabbing; }
 /* ─── 響應式 ─────────────────────────────────────── */
 @media (max-width: 768px) {
   .breadcrumb { top: 15px; left: 15px; font-size: 11px; padding: 8px 14px; }
+  .exhibition-switcher { top: 15px; right: 15px; padding: 4px; gap: 4px; }
+  .exhibition-tab { font-size: 11px; padding: 6px 10px; letter-spacing: 0.1em; }
   .zoom-controls { right: 15px; }
   .zoom-controls button { width: 36px; height: 36px; font-size: 16px; }
   .tour-btn { bottom: 20px; right: 20px; padding: 12px 18px; font-size: 11px; }

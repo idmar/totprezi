@@ -1,5 +1,6 @@
 /* ═══════════════════════════════════════════════════════════
-   王國召 · Prezi-style 互動畫布導航
+   多展廳 Prezi-style 互動畫布導航引擎
+   支援 JSON 數據驅動、多展廳切換與分級 WebP 懶載入
    ═══════════════════════════════════════════════════════════ */
 
 (() => {
@@ -7,55 +8,265 @@
 
   const stage = document.getElementById('stage');
   const artworksContainer = document.getElementById('artworks');
+  const zoneLabelsContainer = document.getElementById('zoneLabels');
   const constellation = document.getElementById('constellation');
+  const centerNode = document.getElementById('centerNode');
+  const switcherEl = document.getElementById('exhibitionSwitcher');
   const canvas = document.getElementById('particleCanvas');
   const ctx = canvas.getContext('2d');
+  const loaderFill = document.getElementById('loaderFill');
+  const loader = document.getElementById('loader');
 
-  const STAGE_W = 4000;
-  const STAGE_H = 2800;
+  const MIN_SCALE = 0.15;
+  const MAX_SCALE = 2.5;
 
-  // ── 畫布載入 ─────────────────────────────────────────
+  // ── 當前展廳動態數據 ─────────────────────────────────
+  let STAGE_W = 4000;
+  let STAGE_H = 2800;
+  let STAGE_CENTER = [2000, 1400];
+  let ARTWORKS = [];
+  let ZONES = {};
+  let currentExhibitionId = null;
+  const exhibitionCache = new Map();
+
+  // ── 畫布導航狀態 ─────────────────────────────────────
   let currentFrame = 'center';
   let history = ['center'];
   let isTouring = false;
   let tourTimer = null;
   let tourIndex = 0;
+  let infoTimer = null;
+  let introTipTimer = null;
+  let resizeTimer = null;
+  let loaderForceTimer = null;
+  let infoImageToken = 0;
+  let loadRequestToken = 0;
 
-  // ── 載入狀態管理 ─────────────────────────────────────
-  let loadedCount = 0;
-  const totalToLoad = ARTWORKS.length;
+  // 單一相機狀態來源（取代 WebKitCSSMatrix 反解析）
+  const camera = { tx: 0, ty: 0, scale: 0.5 };
 
-  const loaderFill = document.getElementById('loaderFill');
-  const loader = document.getElementById('loader');
+  // ── 載入畫面控制 ─────────────────────────────────────
+  function showLoader() {
+    clearTimeout(loaderForceTimer);
+    loader.style.display = 'flex';
+    loader.classList.remove('hidden');
+    loaderFill.style.width = '8%';
+  }
 
-  // 預載作品圖
-  ARTWORKS.forEach((art, idx) => {
-    const img = new Image();
-    img.onload = img.onerror = () => {
-      loadedCount++;
-      loaderFill.style.width = (loadedCount / totalToLoad * 100) + '%';
-      if (loadedCount === totalToLoad) {
-        setTimeout(() => {
-          loader.classList.add('hidden');
-          setTimeout(() => loader.style.display = 'none', 1200);
-        }, 400);
+  function hideLoader() {
+    clearTimeout(loaderForceTimer);
+    loaderFill.style.width = '100%';
+    loader.classList.add('hidden');
+    setTimeout(() => {
+      if (loader.classList.contains('hidden')) {
+        loader.style.display = 'none';
       }
-    };
-    img.src = art.image;
-  });
+    }, 1200);
+  }
 
-  // 5 秒後強制隱藏 loader
-  setTimeout(() => {
-    if (!loader.classList.contains('hidden')) {
-      loaderFill.style.width = '100%';
-      loader.classList.add('hidden');
-      setTimeout(() => loader.style.display = 'none', 1200);
+  function preloadThumbnails(artworks, token) {
+    if (!artworks.length) {
+      hideLoader();
+      return;
     }
-  }, 6000);
+    let loadedCount = 0;
+    const totalToLoad = artworks.length;
+
+    artworks.forEach((art) => {
+      const img = new Image();
+      img.onload = img.onerror = () => {
+        if (token !== loadRequestToken) return;
+        loadedCount++;
+        loaderFill.style.width = (loadedCount / totalToLoad * 100) + '%';
+        if (loadedCount === totalToLoad) {
+          setTimeout(() => {
+            if (token === loadRequestToken) hideLoader();
+          }, 250);
+        }
+      };
+      img.src = art.thumb || art.image;
+    });
+
+    // 超時保底隱藏 loader
+    loaderForceTimer = setTimeout(() => {
+      if (token === loadRequestToken && !loader.classList.contains('hidden')) {
+        hideLoader();
+      }
+    }, 5000);
+  }
+
+  // ── 多展廳切換器與載入 ───────────────────────────────
+  function buildExhibitionSwitcher() {
+    if (!switcherEl || !Array.isArray(EXHIBITIONS)) return;
+    switcherEl.innerHTML = '';
+    EXHIBITIONS.forEach((ex) => {
+      const link = document.createElement('a');
+      link.className = 'exhibition-tab';
+      link.href = `?exhibition=${encodeURIComponent(ex.id)}`;
+      link.dataset.exhibition = ex.id;
+      link.textContent = ex.shortLabel || ex.label;
+      link.title = ex.label;
+      link.addEventListener('click', (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (ex.id !== currentExhibitionId) {
+          loadExhibition(ex.id, true);
+        }
+      });
+      switcherEl.appendChild(link);
+    });
+  }
+
+  function updateSwitcherActive(id) {
+    if (!switcherEl) return;
+    switcherEl.querySelectorAll('.exhibition-tab').forEach((btn) => {
+      const isActive = btn.dataset.exhibition === id;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+    });
+  }
+
+  function getInitialExhibitionId() {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('exhibition');
+    if (requested && EXHIBITIONS.some(e => e.id === requested)) {
+      return requested;
+    }
+    return EXHIBITIONS[0].id;
+  }
+
+  function renderExhibitionHeader(data) {
+    document.title = data.pageTitle || `${data.artistZh} · ${data.titleZh}`;
+    document.getElementById('centerTitleZh').textContent = data.titleZh;
+    document.getElementById('centerTitleEn').textContent = data.titleEn;
+    document.getElementById('centerArtistZh').textContent = data.artistZh;
+    document.getElementById('centerArtistEn').textContent = data.artistEn;
+    document.getElementById('centerExhibition').textContent = data.exhibition;
+    document.getElementById('centerDate').textContent = data.date;
+
+    const noteEl = document.getElementById('centerNote');
+    noteEl.innerHTML = '';
+    const openBracket = document.createElement('span');
+    openBracket.className = 'bracket';
+    openBracket.textContent = '「';
+    noteEl.appendChild(openBracket);
+
+    const lines = Array.isArray(data.curatorNoteLines) ? data.curatorNoteLines : [];
+    lines.forEach((line, idx) => {
+      noteEl.appendChild(document.createTextNode(line));
+      if (idx < lines.length - 1) {
+        noteEl.appendChild(document.createElement('br'));
+      }
+    });
+
+    const closeBracket = document.createElement('span');
+    closeBracket.className = 'bracket';
+    closeBracket.textContent = '」';
+    noteEl.appendChild(closeBracket);
+  }
+
+  function buildZoneLabels() {
+    zoneLabelsContainer.innerHTML = '';
+    Object.keys(ZONES).forEach((key) => {
+      const z = ZONES[key];
+      const el = document.createElement('div');
+      el.className = 'zone-label';
+      el.dataset.frame = `zone-${key}`;
+      el.dataset.color = z.color;
+      const [lx, ly] = z.labelPos || z.center;
+      el.style.left = lx + 'px';
+      el.style.top = ly + 'px';
+
+      const h2 = document.createElement('h2');
+      h2.textContent = z.name;
+      const en = document.createElement('p');
+      en.className = 'en';
+      en.textContent = z.en;
+      el.appendChild(h2);
+      el.appendChild(en);
+
+      el.addEventListener('click', () => {
+        navigateTo(`zone-${key}`);
+      });
+      zoneLabelsContainer.appendChild(el);
+    });
+  }
+
+  async function loadExhibition(id, pushUrl = true) {
+    const entry = EXHIBITIONS.find(e => e.id === id) || EXHIBITIONS[0];
+    if (!entry) return;
+
+    const token = ++loadRequestToken;
+    if (isTouring) stopTour();
+    clearTimeout(infoTimer);
+    infoTimer = null;
+    hideInfoCard();
+    showLoader();
+
+    try {
+      let data = exhibitionCache.get(entry.id);
+      if (!data) {
+        const res = await fetch(entry.file);
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${entry.file}`);
+        data = await res.json();
+        exhibitionCache.set(entry.id, data);
+      }
+      if (token !== loadRequestToken) return;
+
+      currentExhibitionId = entry.id;
+      updateSwitcherActive(entry.id);
+
+      if (pushUrl) {
+        const url = new URL(window.location.href);
+        url.searchParams.set('exhibition', entry.id);
+        window.history.pushState({ exhibition: entry.id }, '', url);
+      }
+
+      STAGE_W = data.stage?.width || 4000;
+      STAGE_H = data.stage?.height || 2800;
+      STAGE_CENTER = data.stage?.center || [STAGE_W / 2, STAGE_H / 2];
+      ARTWORKS = data.artworks || [];
+      ZONES = data.zones || {};
+
+      // 更新畫布與 SVG 尺寸
+      stage.style.width = STAGE_W + 'px';
+      stage.style.height = STAGE_H + 'px';
+      constellation.setAttribute('viewBox', `0 0 ${STAGE_W} ${STAGE_H}`);
+      constellation.style.width = STAGE_W + 'px';
+      constellation.style.height = STAGE_H + 'px';
+      centerNode.style.left = STAGE_CENTER[0] + 'px';
+      centerNode.style.top = STAGE_CENTER[1] + 'px';
+
+      renderExhibitionHeader(data);
+      buildZoneLabels();
+      buildArtworks();
+      buildConstellation();
+      preloadThumbnails(ARTWORKS, token);
+
+      // 重置導航歷史與視角
+      history.length = 0;
+      history.push('center');
+      currentFrame = 'center';
+      updateBreadcrumb();
+      updateZoneHighlights();
+
+      requestAnimationFrame(() => {
+        if (token !== loadRequestToken) return;
+        const pos = getFramePosition('center');
+        stage.style.opacity = '1';
+        viewAt(pos.x, pos.y, pos.scale, false);
+      });
+    } catch (err) {
+      console.error('Failed to load exhibition:', err);
+      hideLoader();
+    }
+  }
 
   // ── 建立作品節點 ─────────────────────────────────────
   function buildArtworks() {
-    ARTWORKS.forEach((art, idx) => {
+    artworksContainer.innerHTML = '';
+    ARTWORKS.forEach((art) => {
       const el = document.createElement('div');
       el.className = `artwork zone-${art.zone}`;
       el.style.left = art.pos[0] + 'px';
@@ -65,38 +276,45 @@
       }
       el.dataset.id = art.id;
       el.dataset.frame = 'work-' + art.id;
-      el.innerHTML = `
-        <div class="artwork-image" style="background-image:url('${art.image}')"></div>
-        <div class="artwork-caption">
-          <h3>${art.zh}</h3>
-          <span class="en">${art.en}</span>
-        </div>
-      `;
+
+      const imgWrap = document.createElement('div');
+      imgWrap.className = 'artwork-image';
+      imgWrap.style.backgroundImage = `url("${art.thumb || art.image}")`;
+
+      const caption = document.createElement('div');
+      caption.className = 'artwork-caption';
+      const titleZh = document.createElement('h3');
+      titleZh.textContent = art.zh;
+      const titleEn = document.createElement('span');
+      titleEn.className = 'en';
+      titleEn.textContent = art.en;
+      caption.appendChild(titleZh);
+      caption.appendChild(titleEn);
+
+      el.appendChild(imgWrap);
+      el.appendChild(caption);
+
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         navigateTo('work-' + art.id, art);
       });
       artworksContainer.appendChild(el);
     });
-
-    // 初始化大小：CHAOS 較大、調整 transform-origin
-    document.querySelectorAll('.artwork').forEach(el => {
-      const rect = el.getBoundingClientRect();
-      el.style.width = (280 * parseFloat(el.style.transform.match(/scale\(([\d.]+)\)/)?.[1] || 1)) + 'px';
-    });
   }
 
-  // ── 連線（星座線）──────────────────────────────────────
+  // ── 連線（星座線，帶座標去重） ────────────────────────
   function buildConstellation() {
-    // 中心到三個區
-    const cx = 2000, cy = 1400;
-    const z1 = ZONES[1].center;
-    const z2 = ZONES[2].center;
-    const z3 = ZONES[3].center;
+    // 僅清除線段與圓點，保留 <defs>
+    constellation.querySelectorAll('line, circle').forEach(node => node.remove());
 
-    addLine(cx, cy, z1[0], z1[1], 'lineGrad1', 2.5);
-    addLine(cx, cy, z2[0], z2[1], 'lineGrad2', 2.5);
-    addLine(cx, cy, z3[0], z3[1], 'lineGrad3', 2.5);
+    const drawnDots = new Set();
+    const [cx, cy] = STAGE_CENTER;
+
+    Object.keys(ZONES).forEach((key) => {
+      const z = ZONES[key];
+      const grad = `lineGrad${key}`;
+      addLine(cx, cy, z.center[0], z.center[1], grad, 2.5, drawnDots);
+    });
 
     // 區內作品之間的連線
     ARTWORKS.forEach((art, i) => {
@@ -104,15 +322,15 @@
         if (other.zone === art.zone) {
           const dist = Math.hypot(art.pos[0] - other.pos[0], art.pos[1] - other.pos[1]);
           if (dist < 900) {
-            const grad = art.zone === 1 ? 'lineGrad1' : art.zone === 2 ? 'lineGrad2' : 'lineGrad3';
-            addLine(art.pos[0], art.pos[1], other.pos[0], other.pos[1], grad, 1);
+            const grad = `lineGrad${art.zone}`;
+            addLine(art.pos[0], art.pos[1], other.pos[0], other.pos[1], grad, 1, drawnDots);
           }
         }
       });
     });
   }
 
-  function addLine(x1, y1, x2, y2, gradId, width = 1) {
+  function addLine(x1, y1, x2, y2, gradId, width = 1, drawnDots = null) {
     const ns = 'http://www.w3.org/2000/svg';
     const line = document.createElementNS(ns, 'line');
     line.setAttribute('x1', x1);
@@ -125,12 +343,16 @@
     line.style.opacity = '0.6';
     constellation.appendChild(line);
 
-    // 起點小圓點
-    addDot(x1, y1, gradId, 3);
-    addDot(x2, y2, gradId, 3);
+    addDot(x1, y1, gradId, 3, drawnDots);
+    addDot(x2, y2, gradId, 3, drawnDots);
   }
 
-  function addDot(x, y, gradId, r = 2) {
+  function addDot(x, y, gradId, r = 2, drawnDots = null) {
+    const key = `${x},${y},${gradId}`;
+    if (drawnDots) {
+      if (drawnDots.has(key)) return;
+      drawnDots.add(key);
+    }
     const ns = 'http://www.w3.org/2000/svg';
     const circle = document.createElementNS(ns, 'circle');
     circle.setAttribute('cx', x);
@@ -146,107 +368,151 @@
     constellation.appendChild(circle);
   }
 
-  // ── 視圖定位 ─────────────────────────────────────────
-  // 將畫布縮放 / 平移，使目標點 (x, y) 位於視窗中心，並以 scale 縮放
-  function viewAt(targetX, targetY, scale = 1) {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    // transform-origin: 0 0
-    // 對 viewport 中心 (vw/2, vh/2)，要讓 target (x, y) 出現在中心：
-    // translate(-targetX, -targetY) 後再 scale(s) → 將 (0,0) 拉到 (0,0)，並把 (x, y) 拉到 (-targetX*s, -targetY*s)
-    // 為使 (x, y) 在 viewport 中央，需再 translate(vw/2 - x*s, vh/2 - y*s)
-    const tx = vw / 2 - targetX * scale;
-    const ty = vh / 2 - targetY * scale;
-    stage.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+  // ── 視圖定位與相機狀態機 ─────────────────────────────
+  function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
   }
 
-  // 各視圖預設位置（中心瞄準點 + 縮放）
+  function applyTransform(animate = true) {
+    stage.classList.toggle('no-transition', !animate);
+    stage.style.transform = `translate(${camera.tx}px, ${camera.ty}px) scale(${camera.scale})`;
+  }
+
+  // 將畫布縮放 / 平移，使目標點 (x, y) 位於視窗中心，並以 scale 縮放
+  function viewAt(targetX, targetY, scale = 1, animate = true) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const s = clamp(scale, MIN_SCALE, MAX_SCALE);
+
+    camera.scale = s;
+    camera.tx = vw / 2 - targetX * s;
+    camera.ty = vh / 2 - targetY * s;
+    applyTransform(animate);
+  }
+
+  // 以螢幕座標 (anchorX, anchorY) 為錨點累積縮放（預設視窗中心）
+  function zoomBy(factor, anchorX = window.innerWidth / 2, anchorY = window.innerHeight / 2, animate = true) {
+    const newScale = clamp(camera.scale * factor, MIN_SCALE, MAX_SCALE);
+    if (Math.abs(newScale - camera.scale) < 1e-4) return;
+    const sx = (anchorX - camera.tx) / camera.scale;
+    const sy = (anchorY - camera.ty) / camera.scale;
+    camera.scale = newScale;
+    camera.tx = anchorX - sx * newScale;
+    camera.ty = anchorY - sy * newScale;
+    applyTransform(animate);
+  }
+
+  function getOverviewScale() {
+    const padX = window.innerWidth < 768 ? 24 : 80;
+    const padY = window.innerWidth < 768 ? 40 : 80;
+    const fitW = (window.innerWidth - padX) / STAGE_W;
+    const fitH = (window.innerHeight - padY) / STAGE_H;
+    return clamp(Math.min(fitW, fitH), MIN_SCALE, 0.85);
+  }
+
+  function getZoneScale(targetWidth, targetHeight, maxScale) {
+    const fitW = (window.innerWidth * 0.9) / targetWidth;
+    const fitH = (window.innerHeight * 0.86) / targetHeight;
+    return clamp(Math.min(fitW, fitH, maxScale), MIN_SCALE, maxScale);
+  }
+
+  // 各視圖預設位置（中心瞄準點 + 自適應縮放）
   function getFramePosition(frame) {
     if (frame === 'center') {
-      return { x: 2000, y: 1400, scale: 0.5 };
+      return { x: STAGE_CENTER[0], y: STAGE_CENTER[1], scale: getOverviewScale() };
     }
-    if (frame === 'zone-1') {
-      return { x: ZONES[1].center[0], y: ZONES[1].center[1], scale: 0.85 };
-    }
-    if (frame === 'zone-2') {
-      return { x: ZONES[2].center[0], y: ZONES[2].center[1], scale: 0.85 };
-    }
-    if (frame === 'zone-3') {
-      return { x: ZONES[3].center[0], y: ZONES[3].center[1], scale: 0.95 };
+    if (frame.startsWith('zone-')) {
+      const z = ZONES[frame.slice(5)];
+      if (z) {
+        const [vx, vy] = z.viewCenter || z.center;
+        const [bw, bh] = z.viewBox || [1500, 1650];
+        return { x: vx, y: vy, scale: getZoneScale(bw, bh, z.maxScale || 0.85) };
+      }
     }
     if (frame.startsWith('work-')) {
       const id = frame.slice(5);
       const art = ARTWORKS.find(a => a.id === id);
       if (art) {
-        // 作品被縮放，要做反向補償讓視覺接近 360x360
         const baseScale = 1.0 / (art.scale || 1);
         return { x: art.pos[0], y: art.pos[1], scale: baseScale };
       }
     }
-    return { x: 2000, y: 1400, scale: 0.5 };
+    return { x: STAGE_CENTER[0], y: STAGE_CENTER[1], scale: getOverviewScale() };
   }
 
-  function navigateTo(frame, art) {
-    currentFrame = frame;
-    history.push(frame);
-    const pos = getFramePosition(frame);
-    viewAt(pos.x, pos.y, pos.scale);
-    updateBreadcrumb();
-    updateZoneHighlights();
-
-    // 如果是作品，顯示信息卡
+  function scheduleInfoCard(art) {
+    clearTimeout(infoTimer);
+    infoTimer = null;
     if (art) {
-      setTimeout(() => showInfoCard(art), 800);
+      infoTimer = setTimeout(() => {
+        infoTimer = null;
+        if (currentFrame === 'work-' + art.id) {
+          showInfoCard(art);
+        }
+      }, 800);
     } else {
       hideInfoCard();
     }
+  }
 
-    // 7 秒後隱藏 intro 提示
-    setTimeout(() => {
+  function navigateTo(frame, art, options = {}) {
+    if (!options.fromTour && isTouring) {
+      stopTour();
+    }
+    currentFrame = frame;
+    if (history[history.length - 1] !== frame) {
+      history.push(frame);
+    }
+    const pos = getFramePosition(frame);
+    viewAt(pos.x, pos.y, pos.scale, true);
+    updateBreadcrumb();
+    updateZoneHighlights();
+
+    const resolvedArt = art || (frame.startsWith('work-') ? ARTWORKS.find(a => a.id === frame.slice(5)) : null);
+    scheduleInfoCard(resolvedArt);
+
+    clearTimeout(introTipTimer);
+    introTipTimer = setTimeout(() => {
       const tip = document.getElementById('introTip');
       if (tip) tip.classList.add('hidden');
     }, 4000);
   }
 
   function goBack() {
+    if (isTouring) stopTour();
     if (history.length <= 1) return;
-    history.pop(); // 移除當前
-    history.pop(); // 移除前一
+    history.pop();
     const prev = history[history.length - 1] || 'center';
-    history.push(prev);
     currentFrame = prev;
     const pos = getFramePosition(prev);
-    viewAt(pos.x, pos.y, pos.scale);
+    viewAt(pos.x, pos.y, pos.scale, true);
     updateBreadcrumb();
     updateZoneHighlights();
-    hideInfoCard();
+    const prevArt = prev.startsWith('work-') ? ARTWORKS.find(a => a.id === prev.slice(5)) : null;
+    scheduleInfoCard(prevArt);
   }
 
-  function goHome() {
+  function goHome(options = {}) {
+    if (!options.fromTour && isTouring) stopTour();
     history.length = 0;
     history.push('center');
     currentFrame = 'center';
     const pos = getFramePosition('center');
-    viewAt(pos.x, pos.y, pos.scale);
+    viewAt(pos.x, pos.y, pos.scale, true);
     updateBreadcrumb();
     updateZoneHighlights();
-    hideInfoCard();
+    scheduleInfoCard(null);
   }
 
   // ── 麵包屑 ───────────────────────────────────────────
   function updateBreadcrumb() {
     const bc = document.getElementById('breadcrumb');
-    const back = bc.querySelector('.back');
-    const labels = bc.querySelectorAll('.crumb');
-
-    // 重建
     bc.innerHTML = '';
 
     const homeCrumb = document.createElement('span');
     homeCrumb.className = 'crumb' + (currentFrame === 'center' ? ' active' : '');
     homeCrumb.textContent = '全覽';
-    homeCrumb.addEventListener('click', goHome);
+    homeCrumb.addEventListener('click', () => goHome());
     bc.appendChild(homeCrumb);
 
     if (currentFrame === 'center') {
@@ -261,10 +527,12 @@
 
     if (currentFrame.startsWith('zone-')) {
       const z = ZONES[currentFrame.slice(5)];
-      const zCrumb = document.createElement('span');
-      zCrumb.className = 'crumb active';
-      zCrumb.textContent = z.name;
-      bc.appendChild(zCrumb);
+      if (z) {
+        const zCrumb = document.createElement('span');
+        zCrumb.className = 'crumb active';
+        zCrumb.textContent = z.name;
+        bc.appendChild(zCrumb);
+      }
     } else if (currentFrame.startsWith('work-')) {
       const id = currentFrame.slice(5);
       const art = ARTWORKS.find(a => a.id === id);
@@ -288,7 +556,6 @@
       }
     }
 
-    // 返回按鈕
     const backSep = document.createElement('span');
     backSep.className = 'sep';
     backSep.textContent = '·';
@@ -302,23 +569,13 @@
   }
 
   function updateZoneHighlights() {
-    // 區標籤根據當前視圖高亮 / 淡化
     document.querySelectorAll('.zone-label').forEach(z => {
       if (currentFrame.startsWith('zone-')) {
-        const zid = currentFrame.slice(5);
-        if (z.dataset.frame === currentFrame) {
-          z.style.opacity = 1;
-        } else {
-          z.style.opacity = 0.2;
-        }
+        z.style.opacity = z.dataset.frame === currentFrame ? 1 : 0.2;
       } else if (currentFrame.startsWith('work-')) {
         const id = currentFrame.slice(5);
         const art = ARTWORKS.find(a => a.id === id);
-        if (art && z.dataset.frame === 'zone-' + art.zone) {
-          z.style.opacity = 1;
-        } else {
-          z.style.opacity = 0.2;
-        }
+        z.style.opacity = (art && z.dataset.frame === 'zone-' + art.zone) ? 1 : 0.2;
       } else {
         z.style.opacity = 1;
       }
@@ -326,32 +583,40 @@
 
     document.querySelectorAll('.artwork').forEach(a => {
       const id = a.dataset.id;
+      const isCurrent = currentFrame === 'work-' + id;
+      a.classList.toggle('is-active', isCurrent);
       if (currentFrame === 'center') {
         a.style.opacity = 1;
       } else if (currentFrame.startsWith('zone-')) {
         const aid = a.dataset.frame.slice(5);
         const art = ARTWORKS.find(x => x.id === aid);
-        if (art && currentFrame === 'zone-' + art.zone) {
-          a.style.opacity = 1;
-        } else {
-          a.style.opacity = 0.15;
-        }
+        a.style.opacity = (art && currentFrame === 'zone-' + art.zone) ? 1 : 0.15;
       } else if (currentFrame.startsWith('work-')) {
-        if ('work-' + id === currentFrame) {
-          a.style.opacity = 1;
-          a.style.borderColor = 'rgba(212,165,116,0.4)';
-        } else {
-          a.style.opacity = 0.2;
-        }
+        a.style.opacity = isCurrent ? 1 : 0.2;
       }
     });
   }
 
-  // ── 信息卡 ───────────────────────────────────────────
+  // ── 信息卡（縮圖秒顯 + 高清圖按需懶載入） ────────────
   function showInfoCard(art) {
     const card = document.getElementById('infoCard');
     card.classList.remove('hidden');
-    document.getElementById('infoImage').src = art.image;
+    document.body.classList.add('info-open');
+
+    const imgEl = document.getElementById('infoImage');
+    const imgWrap = imgEl.parentElement;
+    infoImageToken++;
+    imgEl.alt = `${art.zh} — ${art.en}`;
+
+    // 以已快取的縮圖作為即時背景佔位，避免高清圖載入期間白屏閃爍
+    if (imgWrap) {
+      imgWrap.style.backgroundImage = art.thumb ? `url("${art.thumb}")` : '';
+      imgWrap.style.backgroundSize = 'cover';
+      imgWrap.style.backgroundPosition = 'center';
+    }
+    // 直接載入高清 WebP
+    imgEl.src = art.image || art.thumb || '';
+
     document.getElementById('infoZh').textContent = art.zh;
     document.getElementById('infoEn').textContent = art.en;
     document.getElementById('infoYear').textContent = art.year;
@@ -361,8 +626,12 @@
   }
 
   function hideInfoCard() {
+    clearTimeout(infoTimer);
+    infoTimer = null;
+    infoImageToken++;
     const card = document.getElementById('infoCard');
     card.classList.add('hidden');
+    document.body.classList.remove('info-open');
   }
 
   document.getElementById('closeInfo').addEventListener('click', () => {
@@ -371,25 +640,17 @@
 
   // ── 縮放控制 ─────────────────────────────────────────
   document.getElementById('zoomIn').addEventListener('click', () => {
-    const pos = getFramePosition(currentFrame);
-    viewAt(pos.x, pos.y, Math.min(pos.scale * 1.4, 2));
+    if (isTouring) stopTour();
+    zoomBy(1.35, window.innerWidth / 2, window.innerHeight / 2, true);
   });
   document.getElementById('zoomOut').addEventListener('click', () => {
-    const pos = getFramePosition(currentFrame);
-    viewAt(pos.x, pos.y, Math.max(pos.scale / 1.4, 0.15));
+    if (isTouring) stopTour();
+    zoomBy(1 / 1.35, window.innerWidth / 2, window.innerHeight / 2, true);
   });
-  document.getElementById('zoomReset').addEventListener('click', goHome);
-
-  // ── 區標籤點擊 ───────────────────────────────────────
-  document.querySelectorAll('.zone-label').forEach(z => {
-    z.addEventListener('click', () => {
-      navigateTo(z.dataset.frame);
-    });
-  });
+  document.getElementById('zoomReset').addEventListener('click', () => goHome());
 
   // 中心卡 → 全覽
-  document.querySelector('.node-center').addEventListener('click', () => {
-    // 如果已是中心則不改
+  centerNode.addEventListener('click', () => {
     if (currentFrame !== 'center') goHome();
   });
 
@@ -400,21 +661,23 @@
   });
 
   function startTour() {
+    if (!ARTWORKS.length) return;
+    clearTimeout(tourTimer);
     isTouring = true;
     tourIndex = 0;
     document.getElementById('tourBtn').classList.add('active');
     document.querySelector('.tour-btn .play-icon').textContent = '■';
     document.querySelector('.tour-btn .tour-text').textContent = 'Stop · 停止導覽';
     document.getElementById('tourProgress').classList.remove('hidden');
-    updateTourProgress();
-    // 先回中心
-    goHome();
-    setTimeout(() => nextTourStep(), 1200);
+    updateTourProgress(0);
+    goHome({ fromTour: true });
+    tourTimer = setTimeout(() => nextTourStep(), 1200);
   }
 
   function stopTour() {
     isTouring = false;
     clearTimeout(tourTimer);
+    tourTimer = null;
     document.getElementById('tourBtn').classList.remove('active');
     document.querySelector('.tour-btn .play-icon').textContent = '▶';
     document.querySelector('.tour-btn .tour-text').textContent = 'Guide Me · 帶我走一遍';
@@ -429,17 +692,18 @@
       return;
     }
     const art = ARTWORKS[tourIndex];
-    navigateTo('work-' + art.id, art);
-    updateTourProgress();
     tourIndex++;
+    navigateTo('work-' + art.id, art, { fromTour: true });
+    updateTourProgress(tourIndex);
     tourTimer = setTimeout(nextTourStep, 6000);
   }
 
-  function updateTourProgress() {
+  function updateTourProgress(step = tourIndex) {
     const fill = document.getElementById('progressFill');
     const text = document.getElementById('progressText');
-    fill.style.width = ((tourIndex) / ARTWORKS.length * 100) + '%';
-    text.textContent = `${tourIndex} / ${ARTWORKS.length}`;
+    const total = ARTWORKS.length || 1;
+    fill.style.width = ((step) / total * 100) + '%';
+    text.textContent = `${step} / ${ARTWORKS.length}`;
   }
 
   // ── 鍵盤導航 ─────────────────────────────────────────
@@ -455,33 +719,31 @@
       if (currentFrame.startsWith('work-')) {
         const id = currentFrame.slice(5);
         const art = ARTWORKS.find(a => a.id === id);
-        navigateTo('zone-' + art.zone);
+        if (art) navigateTo('zone-' + art.zone);
       } else {
         goHome();
       }
       return;
     }
 
-    // →/↓：下一個作品
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      if (currentFrame.startsWith('work-')) {
+      if (currentFrame.startsWith('work-') && ARTWORKS.length) {
         const id = currentFrame.slice(5);
         const idx = ARTWORKS.findIndex(a => a.id === id);
         const next = ARTWORKS[(idx + 1) % ARTWORKS.length];
         navigateTo('work-' + next.id, next);
       } else if (currentFrame.startsWith('zone-')) {
-        const zn = parseInt(currentFrame.slice(5));
+        const zn = parseInt(currentFrame.slice(5), 10);
         const first = ARTWORKS.find(a => a.zone === zn);
         if (first) navigateTo('work-' + first.id, first);
-      } else if (currentFrame === 'center') {
+      } else if (currentFrame === 'center' && ZONES['1']) {
         navigateTo('zone-1');
       }
       e.preventDefault();
     }
 
-    // ←/↑：上一個作品
     if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      if (currentFrame.startsWith('work-')) {
+      if (currentFrame.startsWith('work-') && ARTWORKS.length) {
         const id = currentFrame.slice(5);
         const idx = ARTWORKS.findIndex(a => a.id === id);
         const prev = ARTWORKS[(idx - 1 + ARTWORKS.length) % ARTWORKS.length];
@@ -493,36 +755,30 @@
     }
   });
 
-  // 鍵盤字母快捷鍵：1/2/3 → 區
+  // 鍵盤數字快捷鍵：1/2/3 → 區，0/h → 全覽
   document.addEventListener('keydown', (e) => {
-    if (e.key === '1') navigateTo('zone-1');
-    if (e.key === '2') navigateTo('zone-2');
-    if (e.key === '3') navigateTo('zone-3');
+    if (e.key === '1' && ZONES['1']) navigateTo('zone-1');
+    if (e.key === '2' && ZONES['2']) navigateTo('zone-2');
+    if (e.key === '3' && ZONES['3']) navigateTo('zone-3');
     if (e.key === '0' || e.key === 'h') goHome();
   });
 
   // ── 滑鼠拖曳平移 ─────────────────────────────────────
   let isDragging = false;
+  let hasDragged = false;
   let dragStart = { x: 0, y: 0 };
-  let currentTransform = { tx: 0, ty: 0, scale: 1 };
-
-  function getCurrentTransform() {
-    const matrix = new WebKitCSSMatrix(window.getComputedStyle(stage).transform);
-    return {
-      tx: matrix.e,
-      ty: matrix.f,
-      scale: matrix.a
-    };
-  }
+  let dragOrigin = { tx: 0, ty: 0 };
 
   stage.addEventListener('mousedown', (e) => {
-    // 排除節點點擊
+    if (e.button !== 0) return;
     if (e.target.closest('.artwork') || e.target.closest('.zone-label')) return;
     isDragging = true;
+    hasDragged = false;
     dragStart.x = e.clientX;
     dragStart.y = e.clientY;
-    currentTransform = getCurrentTransform();
-    stage.style.transition = 'none';
+    dragOrigin.tx = camera.tx;
+    dragOrigin.ty = camera.ty;
+    stage.classList.add('no-transition');
     document.body.style.cursor = 'grabbing';
   });
 
@@ -530,32 +786,38 @@
     if (!isDragging) return;
     const dx = e.clientX - dragStart.x;
     const dy = e.clientY - dragStart.y;
-    stage.style.transform = `translate(${currentTransform.tx + dx}px, ${currentTransform.ty + dy}px) scale(${currentTransform.scale})`;
+    if (!hasDragged && Math.hypot(dx, dy) > 5) {
+      hasDragged = true;
+      if (isTouring) stopTour();
+    }
+    camera.tx = dragOrigin.tx + dx;
+    camera.ty = dragOrigin.ty + dy;
+    applyTransform(false);
   });
 
   window.addEventListener('mouseup', () => {
     if (isDragging) {
       isDragging = false;
       document.body.style.cursor = '';
-      stage.style.transition = '';
+      stage.classList.remove('no-transition');
     }
   });
 
-  // 滾輪縮放
+  stage.addEventListener('click', (e) => {
+    if (hasDragged) {
+      e.stopPropagation();
+      e.preventDefault();
+      hasDragged = false;
+    }
+  }, true);
+
+  // 滾輪縮放（以鼠標為錨點平滑累積）
   window.addEventListener('wheel', (e) => {
     if (e.target.closest('.info-card')) return;
     e.preventDefault();
-    const pos = getFramePosition(currentFrame);
-    const delta = e.deltaY > 0 ? 1/1.08 : 1.08;
-    const newScale = Math.max(0.15, Math.min(2.5, pos.scale * delta));
-    // 縮放向鼠標位置
-    const rect = stage.getBoundingClientRect();
-    const cx = e.clientX;
-    const cy = e.clientY;
-    // 計算鼠標在 stage 局部座標
-    const sx = (cx - rect.left) / rect.width * STAGE_W;
-    const sy = (cy - rect.top) / rect.height * STAGE_H;
-    viewAt(sx, sy, newScale);
+    if (isTouring) stopTour();
+    const factor = e.deltaY > 0 ? 1 / 1.12 : 1.12;
+    zoomBy(factor, e.clientX, e.clientY, false);
   }, { passive: false });
 
   // ── 背景粒子動畫 ─────────────────────────────────────
@@ -591,7 +853,6 @@
         ctx.fill();
       });
 
-      // 連線（粒子之間距離近時）
       for (let i = 0; i < particles.length; i++) {
         for (let j = i + 1; j < particles.length; j++) {
           const a = particles[i], b = particles[j];
@@ -615,23 +876,28 @@
   window.addEventListener('resize', () => {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const pos = getFramePosition(currentFrame);
+      viewAt(pos.x, pos.y, pos.scale, false);
+    }, 100);
+  });
+
+  // 支援瀏覽器前進 / 後退切換展廳
+  window.addEventListener('popstate', () => {
+    const id = getInitialExhibitionId();
+    if (id !== currentExhibitionId) {
+      loadExhibition(id, false);
+    }
   });
 
   // ── 初始化 ───────────────────────────────────────────
   function init() {
-    buildArtworks();
-    buildConstellation();
+    buildExhibitionSwitcher();
     initParticles();
-
-    // 設置初始視圖（先用過渡讓畫面從全黑緩慢展開）
-    requestAnimationFrame(() => {
-      const pos = getFramePosition('center');
-      stage.style.opacity = '1';
-      viewAt(pos.x, pos.y, pos.scale);
-    });
+    loadExhibition(getInitialExhibitionId(), false);
   }
 
-  // DOM 已就緒
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

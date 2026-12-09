@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>王国召 · 在場的缺席 — 香港 8.16</title>
+<title>王國召 · 在場的缺席 — 線上展廳</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300&family=Noto+Serif+TC:wght@300;400;500;700&family=Inter:wght@200;300;400&display=swap" rel="stylesheet">
@@ -39,22 +39,19 @@
     </defs>
   </svg>
 
-  <!-- ── 中心區：藝術家 ── -->
-  <div class="node node-center" data-frame="center" style="left:2000px; top:1400px;">
+  <!-- ── 中心區：藝術家（由 JS 動態填入當前展廳資訊） ── -->
+  <div class="node node-center" id="centerNode" data-frame="center" style="left:2000px; top:1400px;">
     <div class="center-card">
       <div class="zh-en-title">
-        <h1 class="zh">在場的缺席</h1>
-        <p class="en">The Presence of Absence</p>
+        <h1 class="zh" id="centerTitleZh">在場的缺席</h1>
+        <p class="en" id="centerTitleEn">The Presence of Absence</p>
       </div>
       <div class="artist-meta">
-        <p class="artist-name">王国召 <span class="en">Wang Guozhao</span></p>
-        <p class="exhibition">香港 · 個人展覽</p>
-        <p class="date">August 16, 2025 —</p>
+        <p class="artist-name"><span id="centerArtistZh">王國召</span> <span class="en" id="centerArtistEn">Wang Guozhao</span></p>
+        <p class="exhibition" id="centerExhibition">香港 · 個人展覽</p>
+        <p class="date" id="centerDate">August 16, 2025 —</p>
       </div>
-      <p class="curator-note">
-        <span class="bracket">「</span>十六件作品之間是沉默，是灰燼之後的呼吸。<br>
-        它們不是要被看懂，而是要被感受。<span class="bracket">」</span>
-      </p>
+      <p class="curator-note" id="centerNote"></p>
       <div class="hint-row">
         <span class="hint-dot"></span>
         <span class="hint-text">點擊任意作品開始 · Click any work to begin</span>
@@ -62,21 +59,10 @@
     </div>
   </div>
 
-  <!-- ── 三個主題區標籤 ── -->
-  <div class="zone-label" data-frame="zone-1" data-color="#d4a574" style="left:700px; top:1800px;">
-    <h2>壹 · 混沌</h2>
-    <p class="en">Chaos / Atmosphere</p>
-  </div>
-  <div class="zone-label" data-frame="zone-2" data-color="#7a9eb5" style="left:3300px; top:1950px;">
-    <h2>貳 · 形態</h2>
-    <p class="en">Forms / Flesh</p>
-  </div>
-  <div class="zone-label" data-frame="zone-3" data-color="#a8b89d" style="left:2000px; top:2600px;">
-    <h2>參 · 山海</h2>
-    <p class="en">Wilderness / Sea</p>
-  </div>
+  <!-- ── 主題區標籤（由 JS 動態佈局） ── -->
+  <div id="zoneLabels"></div>
 
-  <!-- ── 作品節點 ── (位置將由 JS 動態佈局) -->
+  <!-- ── 作品節點（由 JS 動態佈局） ── -->
   <div id="artworks"></div>
 
 </div>
@@ -90,6 +76,9 @@
     <span class="sep">›</span>
     <span data-frame="back" class="crumb back hidden">← 返回</span>
   </nav>
+
+  <!-- 多展廳切換器 -->
+  <nav class="exhibition-switcher" id="exhibitionSwitcher" aria-label="展廳切換"></nav>
 
   <!-- 縮放控制 -->
   <div class="zoom-controls">
