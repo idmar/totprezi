@@ -751,12 +751,19 @@
     }
 
     const rect = lightboxImg.getBoundingClientRect();
+    const infoCardEl = document.getElementById('infoCard');
+    const thumbWrapEl = document.getElementById('infoImageWrap');
+    const thumbRect = (infoCardEl && !infoCardEl.classList.contains('hidden') && thumbWrapEl)
+      ? thumbWrapEl.getBoundingClientRect()
+      : null;
+
     lightboxImg.style.opacity = '0';
 
     const started = window.LightboxStardust.play({
       targetCanvas: lbCanvas,
       imgEl: lightboxImg,
       rect,
+      thumbRect,
       mode,
       effect,
       onReveal: () => {
@@ -794,9 +801,10 @@
     lightboxMeta.textContent = [art.year, art.medium, art.size].filter(Boolean).join(' · ');
   }
 
-  function waitImageReady(imgEl, src, timeoutMs = 2500) {
+  function waitImageReady(imgEl, src, fallbackSrc = '', timeoutMs = 2500) {
     return new Promise((resolve) => {
       if (!src) return resolve();
+      let triedFallback = false;
       const done = () => resolve();
       const timer = setTimeout(done, timeoutMs);
       const finish = () => {
@@ -804,7 +812,14 @@
         resolve();
       };
       imgEl.onload = finish;
-      imgEl.onerror = finish;
+      imgEl.onerror = () => {
+        if (!triedFallback && fallbackSrc && fallbackSrc !== src) {
+          triedFallback = true;
+          imgEl.src = fallbackSrc;
+        } else {
+          finish();
+        }
+      };
       if (imgEl.getAttribute('src') === src && imgEl.complete && imgEl.naturalWidth > 0) {
         finish();
       } else {
@@ -829,7 +844,7 @@
     lightboxEl.classList.remove('hidden');
 
     const targetSrc = art.image || art.thumb || '';
-    waitImageReady(lightboxImg, targetSrc).then(() => {
+    waitImageReady(lightboxImg, targetSrc, art.thumb || '').then(() => {
       if (openToken !== lightboxAnimToken || !isLightboxOpen) return;
       requestAnimationFrame(() => {
         if (openToken !== lightboxAnimToken || !isLightboxOpen) return;
