@@ -2,13 +2,30 @@
    原生 WebGL + GLSL 3D 星塵粒子引擎 · Zero-Dependency Stardust
    直接於 GPU 採樣畫作原色紋理，支援 52,000+ 柔邊發光星塵微粒
    支援從右側資訊卡縮圖出發凝聚為全屏畫作，收起時沿 3D 軌跡精準回落至縮圖
-   4 種 3D 隨機特效：stardust-wind / nebula-vortex / celestial-sand / cosmic-ripple
+   8 種 3D 隨機特效：
+     0: stardust-wind     星塵微風
+     1: nebula-vortex     星雲漩渦
+     2: celestial-sand    銀河落沙
+     3: cosmic-ripple     深空波紋
+     4: magnetic-gather   磁力重組 / 量子坍縮
+     5: ink-diffusion     水墨暈染 / 流體擴散
+     6: dimensional-fold  空間折疊 / 折紙翻轉
+     7: star-trail-warp   星軌躍遷
    ═══════════════════════════════════════════════════════════ */
 
 (() => {
   'use strict';
 
-  const EFFECTS = ['stardust-wind', 'nebula-vortex', 'celestial-sand', 'cosmic-ripple'];
+  const EFFECTS = [
+    'stardust-wind',
+    'nebula-vortex',
+    'celestial-sand',
+    'cosmic-ripple',
+    'magnetic-gather',
+    'ink-diffusion',
+    'dimensional-fold',
+    'star-trail-warp'
+  ];
 
   const VERTEX_SHADER_SRC = `
     precision highp float;
@@ -23,7 +40,7 @@
     uniform float uDpr;
     uniform float uProgress;   // 0.0 = 全屏高清畫作, 1.0 = 右側縮圖位置
     uniform float uTime;
-    uniform float uEffect;     // 0: wind, 1: vortex, 2: sand, 3: ripple
+    uniform float uEffect;     // 0..7
     uniform float uDir;        // -1.0 or +1.0
     uniform float uBaseSize;
     uniform float uCamDist;
@@ -32,13 +49,23 @@
     varying float vAlpha;
     varying float vScatter;
     varying float vSparkle;
+    varying float vEdgeGlow;
+    varying float vInkSoft;
+    varying float vWarpStreak;
 
     // 輕量 3D 渦流噪聲（純 GPU 並行）
     vec3 flowNoise(vec3 p) {
-      float nx = sin(p.y * 1.8 + p.z * 0.9 + uTime * 0.9) + cos(p.y * 0.8 - p.x * 1.1);
-      float ny = cos(p.x * 1.6 - p.z * 0.8 + uTime * 0.8) + sin(p.z * 1.2 + p.x * 0.7);
-      float nz = sin(p.x * 1.3 + p.y * 1.4 - uTime * 0.7) + cos(p.y * 1.1 - p.z * 0.9);
+      float nx = sin(p.y * 1.8 + p.z * 0.9 + uTime * 0.85) + cos(p.y * 0.8 - p.x * 1.1);
+      float ny = cos(p.x * 1.6 - p.z * 0.8 + uTime * 0.75) + sin(p.z * 1.2 + p.x * 0.7);
+      float nz = sin(p.x * 1.3 + p.y * 1.4 - uTime * 0.65) + cos(p.y * 1.1 - p.z * 0.9);
       return vec3(nx, ny, nz) * 0.5;
+    }
+
+    // 雙倍頻旋度流體場（用於水墨暈染邊緣滲透與卷曲）
+    vec3 curlFluid(vec3 p) {
+      vec3 f1 = flowNoise(p);
+      vec3 f2 = flowNoise(p * 2.15 + vec3(3.1, -1.7, 2.3)) * 0.45;
+      return f1 + f2;
     }
 
     void main() {
@@ -54,34 +81,52 @@
       float ty = uViewport.y * 0.5 - (uThumbRect.y + aUv.y * uThumbRect.w);
       vec3 thumbPos = vec3(tx, ty, 0.0);
 
-      // 依特效計算錯峰延遲，形成星塵流波次飛渡
       vec2 rel = aUv - 0.5;
       float radial = length(rel) * 1.414;
-      float delay = 0.0;
+      float edgeDist = min(min(aUv.x, 1.0 - aUv.x), min(aUv.y, 1.0 - aUv.y));
+      float edgeFactor = 1.0 - smoothstep(0.0, 0.18, edgeDist);
 
+      float delay = 0.0;
       if (uEffect < 0.5) {
-        // stardust-wind: 從縮圖近側（右）或對角逐層掀起星塵流
+        // 0: stardust-wind
         delay = (1.0 - aUv.x) * 0.24 + (1.0 - aUv.y) * 0.12 + aSeed.x * 0.10;
       } else if (uEffect < 1.5) {
-        // nebula-vortex: 外圈先起旋，內圈緊隨
+        // 1: nebula-vortex
         delay = (1.0 - clamp(radial, 0.0, 1.0)) * 0.26 + aSeed.x * 0.12;
       } else if (uEffect < 2.5) {
-        // celestial-sand: 縱向流沙微列交錯飛渡
+        // 2: celestial-sand
         delay = (1.0 - aUv.y) * 0.26 + fract(aUv.x * 19.0) * 0.08 + aSeed.x * 0.10;
-      } else {
-        // cosmic-ripple: 從中心向外擴散的空間波紋
+      } else if (uEffect < 3.5) {
+        // 3: cosmic-ripple
         delay = clamp(radial, 0.0, 1.0) * 0.28 + aSeed.x * 0.10;
+      } else if (uEffect < 4.5) {
+        // 4: magnetic-gather — 輪廓邊緣優先受磁力線牽引坍縮，內部隨後匯聚
+        delay = (1.0 - edgeFactor) * 0.24 + aSeed.x * 0.14;
+      } else if (uEffect < 5.5) {
+        // 5: ink-diffusion — 墨滴由邊緣與中心自然滲透交錯
+        delay = clamp(radial * 0.55 + aSeed.y * 0.25, 0.0, 0.38);
+      } else if (uEffect < 6.5) {
+        // 6: dimensional-fold — 沿折痕波次對折翻轉
+        float foldAxis = (uDir > 0.0) ? aUv.x : aUv.y;
+        delay = abs(foldAxis - 0.5) * 0.36 + aSeed.x * 0.06;
+      } else {
+        // 7: star-trail-warp — 外圈星辰率先拉起光軌躍遷
+        delay = (1.0 - clamp(radial, 0.0, 1.0)) * 0.22 + aSeed.x * 0.16;
       }
 
       float localP = clamp((uProgress - delay) / max(0.22, 1.0 - delay), 0.0, 1.0);
-      // 平滑 S 曲線插值：0.0 精準貼合全屏圖，1.0 精準貼合右側縮圖
       float ease = localP * localP * (3.0 - 2.0 * localP);
-      // 飛行中段弧線權重（起點 0、終點 0、中段 1，確保兩端嚴絲合縫對齊）
       float arc = sin(localP * 3.14159265);
       float arcSoft = pow(arc, 0.85);
 
       vec3 pos = mix(fullPos, thumbPos, ease);
       vec3 swirl = flowNoise(vec3(aUv * 4.5 + aSeed.yz * 1.9, localP * 2.5));
+
+      float camDistEff = uCamDist;
+      float extraSize = 1.0;
+      vEdgeGlow = 0.0;
+      vInkSoft = 0.0;
+      vWarpStreak = 0.0;
 
       if (uEffect < 0.5) {
         // 0: 星塵微風 — 沿柔和 3D 弧線與渦流橫跨畫布飛渡
@@ -91,48 +136,109 @@
         pos += vec3(spreadX, spreadY, depthZ) * arcSoft;
         pos += swirl * (110.0 * arc);
       } else if (uEffect < 1.5) {
-        // 1: 星雲漩渦 — 飛行途中圍繞軌跡中點立體旋轉展開再收束
+        // 1: 星雲漩渦 — 圍繞軌跡中點立體旋轉展開再收束
         vec3 mid = mix(fullPos, thumbPos, 0.5);
         vec2 offset = pos.xy - mid.xy;
         float angle = uDir * arc * (1.25 + aSeed.y * 1.95 + (1.0 - radial) * 0.85);
         float ca = cos(angle);
         float sa = sin(angle);
-        vec2 rotated = vec2(
-          offset.x * ca - offset.y * sa,
-          offset.x * sa + offset.y * ca
-        );
+        vec2 rotated = vec2(offset.x * ca - offset.y * sa, offset.x * sa + offset.y * ca);
         pos.xy = mid.xy + rotated * (1.0 + 0.25 * arc) + swirl.xy * (75.0 * arc);
         pos.z = (aSeed.x - 0.4) * 520.0 * arcSoft + swirl.z * 90.0 * arc;
       } else if (uEffect < 2.5) {
-        // 2: 銀河落沙 — 細密星光如流沙呈優雅拋物線飛渡
+        // 2: 銀河落沙 — 細密星光如流沙呈拋物線飛渡
         float archY = (aSeed.y - 0.32) * 300.0 * uDir;
         float driftX = (aSeed.z - 0.5) * 160.0;
         float depthZ = (aSeed.x - 0.42) * 420.0;
         pos += vec3(driftX, archY, depthZ) * arcSoft + swirl * (75.0 * arc);
-      } else {
+      } else if (uEffect < 3.5) {
         // 3: 深空波紋 — 3D 徑向漣漪脈衝剝離飛渡
         vec2 dir2 = (length(rel) > 0.001) ? normalize(rel) : vec2(cos(aSeed.y * 6.2831), sin(aSeed.y * 6.2831));
         float wave = sin(radial * 10.0 - uProgress * 8.0) * 55.0 * arc;
         pos.xy += dir2 * (90.0 + aSeed.y * 180.0) * arcSoft + swirl.xy * (80.0 * arc);
         pos.z += wave + (aSeed.x - 0.35) * 500.0 * arcSoft;
+      } else if (uEffect < 4.5) {
+        // 4: 磁力重組 / 量子坍縮 — 布朗無序抖動 + 偶極磁力線牽引吸附輪廓點亮
+        float ang = atan(rel.y, rel.x);
+        // 偶極磁感線弧度偏移
+        vec2 magField = vec2(cos(ang * 2.0 + uDir * 0.8), sin(ang * 2.0 - uDir * 0.8)) * (110.0 + aSeed.y * 160.0);
+        // 高頻布朗無序運動（中段劇烈，靠近畫面時瞬間坍縮歸零）
+        vec3 brownian = vec3(
+          sin(uTime * 11.0 + aSeed.x * 43.0 + aSeed.y * 17.0),
+          cos(uTime * 10.0 + aSeed.y * 37.0 - aSeed.z * 23.0),
+          sin(uTime * 9.0 + aSeed.z * 51.0)
+        ) * (95.0 * pow(arc, 1.35));
+        // 輪廓邊緣快速坍縮曲線
+        float collapse = pow(arc, 1.45);
+        pos.xy += magField * collapse + brownian.xy;
+        pos.z += ((aSeed.x - 0.4) * 460.0) * collapse + brownian.z;
+        // 吸附到新畫面輪廓邊緣瞬間點亮量子微光
+        vEdgeGlow = edgeFactor * sin(clamp(localP * 1.4, 0.0, 1.0) * 3.14159);
+      } else if (uEffect < 5.5) {
+        // 5: 水墨暈染 / 流體擴散 — 墨滴入水般絲滑卷曲與邊緣滲透
+        vec3 fluid = curlFluid(vec3(aUv * 3.4 + aSeed.xy * 0.8, localP * 1.8));
+        vec2 outward = (length(rel) > 0.001) ? normalize(rel) : vec2(0.0, 1.0);
+        // 邊緣與高對比色塊產生更柔順的墨韻擴散
+        float bleed = (0.55 + edgeFactor * 0.95) * arcSoft;
+        pos.xy += (fluid.xy * 155.0 + outward * (45.0 + aSeed.y * 120.0)) * bleed;
+        pos.z += fluid.z * 190.0 * arc + (aSeed.z - 0.5) * 140.0 * arc;
+        extraSize = mix(1.0, 1.55 + aSeed.z * 0.5, arc);
+        vInkSoft = arc;
+      } else if (uEffect < 6.5) {
+        // 6: 空間折疊 / 折紙翻轉 — 3D 網格波浪彎曲與對折翻轉 + 邊緣溢出微光粒子
+        vec3 mid = mix(fullPos, thumbPos, ease);
+        vec2 localXY = pos.xy - mid.xy;
+        // 在 3D 空間繞水平或垂直軸進行流暢對折翻轉（中段翻折角度最大，起止歸零）
+        float foldAngle = arc * 2.35 * uDir;
+        float waveZ = sin((aUv.x * 3.14159 * 2.0 + aUv.y * 3.14159) + uProgress * 4.5) * 75.0 * arc;
+        if (uDir > 0.0) {
+          float hingeX = localXY.x;
+          float rx = hingeX * cos(foldAngle);
+          float rz = abs(hingeX) * sin(abs(foldAngle));
+          pos.x = mid.x + rx;
+          pos.z += rz + waveZ;
+        } else {
+          float hingeY = localXY.y;
+          float ry = hingeY * cos(foldAngle);
+          float rz = abs(hingeY) * sin(abs(foldAngle));
+          pos.y = mid.y + ry;
+          pos.z += rz + waveZ;
+        }
+        // 邊緣溢出微光粒子
+        vec2 rimSpill = (length(rel) > 0.001) ? normalize(rel) : vec2(1.0, 0.0);
+        float spillAmt = edgeFactor * (35.0 + aSeed.y * 115.0) * arc;
+        pos.xy += rimSpill * spillAmt + swirl.xy * (30.0 * edgeFactor * arc);
+        pos.z += (aSeed.x - 0.5) * 180.0 * edgeFactor * arc;
+        vEdgeGlow = edgeFactor * arc * 0.9;
+      } else {
+        // 7: 星軌躍遷 — 動態拉長 FOV，粒子沿 Z 軸向鏡頭高速飛掠形成穿越光軌
+        camDistEff = uCamDist * mix(1.0, 0.56, arc);
+        vec2 radialDir = (length(rel) > 0.001) ? normalize(rel) : vec2(cos(aSeed.y * 6.2831), sin(aSeed.y * 6.2831));
+        float warpSpeed = 0.55 + aSeed.y * 1.15;
+        // 粒子沿 Z 軸高速穿梭向鏡頭（正向逼近鏡頭）並徑向拉出光軌
+        float zBurst = (0.35 + aSeed.x * 0.85) * (camDistEff * 0.78) * pow(arc, 0.9) * warpSpeed;
+        pos.xy += radialDir * (140.0 + aSeed.z * 260.0) * pow(arc, 1.15);
+        pos.z += zBurst;
+        extraSize = mix(1.0, 1.45, arc);
+        vWarpStreak = arc;
       }
 
-      // 精確透視投影（fov = 45°, z = 0 平面 1 世界單位 = 1 CSS 像素）
-      float dz = max(80.0, uCamDist - pos.z);
-      float persp = uCamDist / dz;
+      // 精確透視投影（z = 0 平面 1 世界單位 = 1 CSS 像素）
+      float dz = max(70.0, camDistEff - pos.z);
+      float persp = camDistEff / dz;
       vec2 ndc = vec2(
         (pos.x * persp) / (uViewport.x * 0.5),
         (pos.y * persp) / (uViewport.y * 0.5)
       );
-      float ndcZ = clamp(-pos.z / (uCamDist * 2.0), -0.95, 0.95);
+      float ndcZ = clamp(-pos.z / (camDistEff * 2.0), -0.95, 0.95);
       gl_Position = vec4(ndc, ndcZ, 1.0);
 
-      // 尺寸隨起止矩形平滑縮放：縮圖端精緻緊湊、飛行中段星塵閃爍細密、全屏端飽滿無縫
+      // 尺寸隨起止矩形與特效形態平滑過渡
       float endScale = mix(1.18, clamp(uThumbScale * 1.15, 0.32, 0.95), ease);
       float sizeJitter = 0.62 + aSeed.z * 0.95;
-      float midScale = 0.62 * sizeJitter;
+      float midScale = 0.62 * sizeJitter * extraSize;
       float pointScale = mix(endScale, midScale, arc);
-      gl_PointSize = clamp(uBaseSize * uDpr * persp * pointScale, 1.0, 14.0 * uDpr);
+      gl_PointSize = clamp(uBaseSize * uDpr * persp * pointScale, 1.0, 18.0 * uDpr);
 
       vScatter = arc;
       vSparkle = 0.5 + 0.5 * sin(uTime * (5.0 + aSeed.y * 6.5) + aSeed.x * 24.0);
@@ -150,27 +256,40 @@
     varying float vAlpha;
     varying float vScatter;
     varying float vSparkle;
+    varying float vEdgeGlow;
+    varying float vInkSoft;
+    varying float vWarpStreak;
 
     void main() {
       vec2 pc = gl_PointCoord - 0.5;
       float r2 = dot(pc, pc);
       if (r2 > 0.25) discard;
 
-      // 柔邊星塵形狀：兩端貼合畫面時略飽滿無縫，飛行中段呈現高光星核 + 柔和星暈
-      float softDisc = smoothstep(0.25, 0.03, r2);
-      float coreGlow = exp(-r2 * 14.0);
-      float shape = mix(softDisc, softDisc * 0.52 + coreGlow * 0.88, vScatter);
+      // 柔邊星塵形狀（水墨模式更柔和暈開，星軌躍遷模式中心星芒更銳利）
+      float softEdge = mix(0.03, 0.005, vInkSoft);
+      float softDisc = smoothstep(0.25, softEdge, r2);
+      float coreExp = mix(14.0, 22.0, vWarpStreak);
+      float coreGlow = exp(-r2 * coreExp);
+      float inkBloom = exp(-r2 * 6.5) * vInkSoft * 0.45;
+      float shape = mix(softDisc, softDisc * 0.52 + coreGlow * 0.88 + inkBloom, vScatter);
 
       vec4 tex = texture2D(uTexture, vUv);
       float luma = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
 
-      // 飛行中段泛起細膩原畫星芒微光，貼合縮圖或全屏原圖時回歸精準原色
-      vec3 stardustTint = mix(tex.rgb, tex.rgb * 1.30 + vec3(0.14, 0.11, 0.07), vScatter * (0.24 + 0.42 * vSparkle * luma));
+      // 飛行中段泛起原畫星芒微光，磁力坍縮與折紙邊緣額外點亮金白微光，星軌躍遷泛冷白光暈
+      vec3 baseTint = mix(
+        tex.rgb,
+        tex.rgb * 1.28 + vec3(0.14, 0.11, 0.07),
+        vScatter * (0.22 + 0.40 * vSparkle * luma)
+      );
+      baseTint += vec3(0.32, 0.25, 0.15) * vEdgeGlow * (0.65 + 0.35 * vSparkle);
+      baseTint += vec3(0.22, 0.25, 0.32) * vWarpStreak * coreGlow * 0.85;
 
-      float alpha = tex.a * shape * vAlpha * uGlobalAlpha;
+      float inkAlphaMod = mix(1.0, 0.82, vInkSoft);
+      float alpha = tex.a * shape * vAlpha * uGlobalAlpha * inkAlphaMod;
       if (alpha < 0.008) discard;
 
-      gl_FragColor = vec4(stardustTint * alpha, alpha);
+      gl_FragColor = vec4(baseTint * alpha, alpha);
     }
   `;
 
@@ -330,6 +449,7 @@
 
   /**
    * 播放從右側縮圖出發凝聚為全屏畫作（assemble）或從全屏畫作回落至右側縮圖（dissolve）的 3D 星塵特效
+   * 節奏舒緩：展開 2640ms / 收起 2520ms
    * @returns {boolean} 是否成功啟動 WebGL 動畫
    */
   function play({ targetCanvas, imgEl, rect, thumbRect, mode, effect, onReveal, onBackdropFade, onComplete }) {
@@ -364,7 +484,6 @@
       return false;
     }
 
-    // 若右側縮圖有效則作為起點/終點，否則平滑退化至畫面右側預設縮圖區
     const hasValidThumb = thumbRect && thumbRect.width >= 24 && thumbRect.height >= 24;
     const originRect = hasValidThumb
       ? thumbRect
@@ -406,7 +525,8 @@
     gl.uniform1f(locations.uCamDist, camDist);
     gl.uniform1i(locations.uTexture, 0);
 
-    const duration = mode === 'assemble' ? 1320 : 1260;
+    // 放慢 1 倍節奏，呈現舒緩流暢的星塵匯聚與回落
+    const duration = mode === 'assemble' ? 2640 : 2520;
     const startTime = performance.now();
     let revealed = false;
     let backdropFaded = false;
@@ -417,23 +537,21 @@
       const progress = mode === 'assemble' ? (1.0 - rawT) : rawT;
       const elapsedSec = (now - startTime) * 0.001;
 
-      if (mode === 'assemble' && !revealed && rawT >= 0.74) {
+      if (mode === 'assemble' && !revealed && rawT >= 0.78) {
         revealed = true;
         if (onReveal) onReveal();
       }
-      // 收起時較早淡出全屏暗色遮罩，露出右側資訊卡，讓觀眾完整看見星塵飛落回縮圖
-      if (mode === 'dissolve' && !backdropFaded && rawT >= 0.36) {
+      if (mode === 'dissolve' && !backdropFaded && rawT >= 0.34) {
         backdropFaded = true;
         if (onBackdropFade) onBackdropFade();
       }
 
-      // 兩端交接平滑交叉淡出：展開尾聲融入全屏原畫，收起尾聲融入右側縮圖
       let globalAlpha = 1.0;
       if (mode === 'assemble') {
-        if (rawT < 0.08) globalAlpha = rawT / 0.08;
-        else if (rawT > 0.76) globalAlpha = Math.max(0, 1 - (rawT - 0.76) / 0.24);
+        if (rawT < 0.06) globalAlpha = rawT / 0.06;
+        else if (rawT > 0.80) globalAlpha = Math.max(0, 1 - (rawT - 0.80) / 0.20);
       } else {
-        if (rawT > 0.84) globalAlpha = Math.max(0, 1 - (rawT - 0.84) / 0.16);
+        if (rawT > 0.86) globalAlpha = Math.max(0, 1 - (rawT - 0.86) / 0.14);
       }
 
       gl.clear(gl.COLOR_BUFFER_BIT);

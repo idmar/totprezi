@@ -1022,8 +1022,8 @@
           prefetchExhibition(getNextExhibitionId());
           tourTimer = setTimeout(() => {
             if (isAutoPlaying && myToken === tourStepToken) nextTourStep();
-          }, 2200);
-        }, 1800);
+          }, 3300);
+        }, 2700);
         return;
       }
       stopTour();
@@ -1037,14 +1037,14 @@
     navigateTo('work-' + art.id, art, { fromTour: true });
     updateTourProgress(tourIndex);
 
-    // 2. 右側信息卡展示 ~2.2 秒後，以隨機粒子效果自動展開全屏鑑賞
+    // 2. 右側信息卡從容展示（4.5 秒，原 3 秒 × 1.5），隨後以舒緩隨機星塵自動展開全屏鑑賞
     tourTimer = setTimeout(() => {
       if (!isTouring || myToken !== tourStepToken) return;
       openLightbox(art, {
         fromTour: true,
         onReady: () => {
           if (!isTouring || myToken !== tourStepToken) return;
-          // 3. 全屏鑑賞清晰停留 5 秒後，以隨機粒子消解關閉並進入下一幅
+          // 3. 全屏鑑賞清晰停留 7.5 秒（原 5 秒 × 1.5），隨後星塵回落至縮圖並進入下一幅
           tourTimer = setTimeout(() => {
             if (!isTouring || myToken !== tourStepToken) return;
             closeLightbox({
@@ -1053,13 +1053,13 @@
                 if (!isTouring || myToken !== tourStepToken) return;
                 tourTimer = setTimeout(() => {
                   if (isTouring && myToken === tourStepToken) nextTourStep();
-                }, 650);
+                }, 1000);
               }
             });
-          }, 5000);
+          }, 7500);
         }
       });
-    }, 3000);
+    }, 4500);
   }
 
   function updateTourProgress(step = tourIndex) {
