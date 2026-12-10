@@ -969,6 +969,10 @@
       autoPlayBtnEl.classList.add('active');
       autoPlayBtnEl.querySelector('.play-icon').textContent = '■';
       autoPlayBtnEl.querySelector('.tour-text').textContent = '停止巡展 · Stop Loop';
+      // 啟動自動巡展時自動開啟展廳原創純音樂
+      if (window.ExhibitionAudio && !window.ExhibitionAudio.isPlaying()) {
+        window.ExhibitionAudio.enable();
+      }
       // 提前在背景預取下一個展廳的數據與縮圖，實現切換零等待
       prefetchExhibition(getNextExhibitionId());
     } else {
@@ -1044,7 +1048,7 @@
         fromTour: true,
         onReady: () => {
           if (!isTouring || myToken !== tourStepToken) return;
-          // 3. 全屏鑑賞清晰停留 7.5 秒（原 5 秒 × 1.5），隨後星塵回落至縮圖並進入下一幅
+          // 3. 全屏鑑賞清晰停留 7.5 秒（原 5 秒 × 1.5），隨後星塵回落至縮圖，呼吸停頓 2 秒後進入下一幅
           tourTimer = setTimeout(() => {
             if (!isTouring || myToken !== tourStepToken) return;
             closeLightbox({
@@ -1053,7 +1057,7 @@
                 if (!isTouring || myToken !== tourStepToken) return;
                 tourTimer = setTimeout(() => {
                   if (isTouring && myToken === tourStepToken) nextTourStep();
-                }, 1000);
+                }, 2000);
               }
             });
           }, 7500);

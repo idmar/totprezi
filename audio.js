@@ -506,11 +506,23 @@
       : `開啟展廳原創純音樂：${meta.zh} (${meta.en})`;
   }
 
+  function unlockOnGesture() {
+    if (!ctx || !isEnabled) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    window.removeEventListener('pointerdown', unlockOnGesture, true);
+    window.removeEventListener('keydown', unlockOnGesture, true);
+  }
+
   function enable() {
     const audioCtx = ensureContext();
     if (!audioCtx) return;
     if (audioCtx.state === 'suspended') {
-      audioCtx.resume();
+      audioCtx.resume().catch(() => {});
+      // 若為 30 秒無交互自動巡展觸發且被瀏覽器自動播放策略暫停，待首次輕觸即刻解鎖出聲
+      window.addEventListener('pointerdown', unlockOnGesture, { capture: true, passive: true });
+      window.addEventListener('keydown', unlockOnGesture, { capture: true, passive: true });
     }
     isEnabled = true;
     const now = audioCtx.currentTime;

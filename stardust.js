@@ -397,9 +397,10 @@
   }
 
   function buildGrid(aspect, isMobile) {
-    const target = isMobile ? 20000 : 52000;
-    const cols = Math.max(80, Math.round(Math.sqrt(target * aspect)));
-    const rows = Math.max(60, Math.round(cols / aspect));
+    const quantizedAspect = Math.max(0.35, Math.min(3.0, Math.round(aspect * 50) / 50));
+    const target = isMobile ? 20000 : 200000;
+    const cols = Math.max(80, Math.round(Math.sqrt(target * quantizedAspect)));
+    const rows = Math.max(60, Math.round(cols / quantizedAspect));
     const key = `${cols}x${rows}`;
     if (key === cachedGridKey && particleCount > 0) {
       return { cols, rows };
@@ -421,6 +422,21 @@
         seeds[si++] = Math.random();
         seeds[si++] = Math.random();
       }
+    }
+
+    // 原地洗牌頂點順序，確保低配核顯動態降檔繪製一半粒子時仍 100% 均勻覆蓋整幅畫面
+    for (let i = particleCount - 1; i > 0; i--) {
+      const j = (Math.random() * (i + 1)) | 0;
+      const i2 = i * 2;
+      const j2 = j * 2;
+      let tmp = uvs[i2]; uvs[i2] = uvs[j2]; uvs[j2] = tmp;
+      tmp = uvs[i2 + 1]; uvs[i2 + 1] = uvs[j2 + 1]; uvs[j2 + 1] = tmp;
+
+      const i3 = i * 3;
+      const j3 = j * 3;
+      tmp = seeds[i3]; seeds[i3] = seeds[j3]; seeds[j3] = tmp;
+      tmp = seeds[i3 + 1]; seeds[i3 + 1] = seeds[j3 + 1]; seeds[j3 + 1] = tmp;
+      tmp = seeds[i3 + 2]; seeds[i3 + 2] = seeds[j3 + 2]; seeds[j3 + 2] = tmp;
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
@@ -449,7 +465,7 @@
 
   /**
    * 播放從右側縮圖出發凝聚為全屏畫作（assemble）或從全屏畫作回落至右側縮圖（dissolve）的 3D 星塵特效
-   * 節奏舒緩：展開 2640ms / 收起 2520ms
+   * 桌面端目標 200,000 顆微米級星塵（附低配核顯動態幀率護航）
    * @returns {boolean} 是否成功啟動 WebGL 動畫
    */
   function play({ targetCanvas, imgEl, rect, thumbRect, mode, effect, onReveal, onBackdropFade, onComplete }) {
@@ -463,9 +479,12 @@
     clear();
     const token = ++animToken;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    const isMobile = vw < 768;
+    // 高密度 20 萬顆星塵時限制 DPR <= 1.5，顯著降低 GPU 填充率壓力且視覺無損
+    const maxDpr = isMobile ? 2 : 1.5;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     const cw = Math.floor(vw * dpr);
     const ch = Math.floor(vh * dpr);
     if (canvas.width !== cw || canvas.height !== ch) {
@@ -495,10 +514,12 @@
         };
 
     const aspect = rect.width / rect.height;
-    const isMobile = vw < 768;
     const { cols, rows } = buildGrid(aspect, isMobile);
     const cellSize = Math.max(rect.width / cols, rect.height / rows);
-    const baseSize = Math.max(2.1, cellSize * 1.45);
+    // 20 萬高密度微粒收細單顆尺寸，呈現細膩微米星霧質感並避免重疊過曝
+    const baseSize = isMobile
+      ? Math.max(2.0, cellSize * 1.45)
+      : Math.max(1.35, cellSize * 1.32);
     const thumbScale = Math.min(originRect.width / rect.width, originRect.height / rect.height);
     const camDist = (vh * 0.5) / Math.tan(Math.PI / 8); // fov = 45°
     const effectIndex = Math.max(0, EFFECTS.indexOf(effect));
@@ -525,14 +546,35 @@
     gl.uniform1f(locations.uCamDist, camDist);
     gl.uniform1i(locations.uTexture, 0);
 
-    // 放慢 1 倍節奏，呈現舒緩流暢的星塵匯聚與回落
+    // 舒緩星塵匯聚與回落節奏
     const duration = mode === 'assemble' ? 2640 : 2520;
     const startTime = performance.now();
+    let lastFrameTime = startTime;
+    let slowFrameStreak = 0;
+    let activeDrawCount = particleCount;
+    let hasThrottled = false;
     let revealed = false;
     let backdropFaded = false;
 
     function frame(now) {
       if (token !== animToken) return;
+      const frameDelta = now - lastFrameTime;
+      lastFrameTime = now;
+
+      // 動態幀率護航：若低配核顯連續 3 幀耗時 > 45ms，平滑降檔至 50% 均勻星塵保流暢
+      if (!isMobile && !hasThrottled && now - startTime > 120) {
+        if (frameDelta > 45) {
+          slowFrameStreak++;
+          if (slowFrameStreak >= 3) {
+            hasThrottled = true;
+            activeDrawCount = Math.floor(particleCount * 0.5);
+            gl.uniform1f(locations.uBaseSize, baseSize * 1.28);
+          }
+        } else {
+          slowFrameStreak = 0;
+        }
+      }
+
       const rawT = Math.min(1, (now - startTime) / duration);
       const progress = mode === 'assemble' ? (1.0 - rawT) : rawT;
       const elapsedSec = (now - startTime) * 0.001;
@@ -558,7 +600,7 @@
       gl.uniform1f(locations.uProgress, progress);
       gl.uniform1f(locations.uTime, elapsedSec);
       gl.uniform1f(locations.uGlobalAlpha, globalAlpha);
-      gl.drawArrays(gl.POINTS, 0, particleCount);
+      gl.drawArrays(gl.POINTS, 0, activeDrawCount);
 
       if (rawT < 1) {
         rafId = requestAnimationFrame(frame);
